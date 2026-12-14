@@ -1,6 +1,6 @@
 <!-- @author kongweiguang -->
 
-# 市场目录签名契约（P03m）
+# 市场目录签名契约（P03m/P03n）
 
 2026-12-14 · [市场仓入口](../AGENTS.md) · [实施计划](../../../docs/实施计划.md) 第六节 · [实施进度](../../../docs/实施进度.md)
 
@@ -12,6 +12,7 @@
 |---|---|---|
 | 算法 | 标准 Ed25519（RFC 8032，纯模式，算法标签 `Ed`） | 目录体积小，不需要预哈希；跨语言实现最短 |
 | 被签数据 | `catalog.json` 的原始 UTF-8 字节 | 重新序列化会改变键顺序、缩进、转义和换行，签名必须与发布文件逐字节一致 |
+| 序号词法 | 规范十进制正整数 token（`^[1-9][0-9]*$`，≤ 2^53-1）；`8.0`、`8e0` 拒绝 | 与 Rust `serde_json` 的 `u64` 读取对齐，避免 Node 签出宿主必拒绝的快照 |
 | 签名文件 | `catalog.json.minisig` | 与计划第六节一致；minisign 生态的固定后缀 |
 | 签名块 | `Ed`(2) + key id(8) + 签名(64) = 74 字节 | 与 minisign 纯 Ed25519 分离签名一致 |
 | trusted comment | `runba-market catalog sequence=<n>` | 全局签名把序号与文件签名绑定，可在解析 JSON 前核对 |
@@ -38,11 +39,30 @@
 
 ## 3. 目录字节
 
-- `catalog.json` 必须是 UTF-8、无 BOM、内容为 JSON 对象，且 `sequence` 是 1 到 2^53-1 的安全整数。
+- `catalog.json` 必须是 UTF-8、无 BOM、内容为 JSON 对象，且 `sequence` 是规范十进制正整数 token，值在 1 到 2^53-1 之间（见 3.1）。
 - 签名覆盖整个文件的原始字节，**换行符属于被签内容**：LF 与 CRLF 是两份不同的字节，不能互换。
 - 不写生成时间；重建目录时若只改空白也会改变签名，必须重新签名。
 - P15 必须禁止 Git 的换行转换（例如对 `catalog.json` 与 `*.minisig` 使用 `-text` 或 binary 属性），否则检出后的字节与签名不符。这条是发布侧前置条件，本任务不修改 `.gitattributes`。
 - 验证方不得在验签前对字节做 trim、解码重编码或 JSON 解析。
+
+### 3.1 序号词法（P03n）
+
+`sequence` 必须写成规范的十进制正整数 token，即 `^[1-9][0-9]*$`，且不超过 2^53-1。只比较数值不够：`8.0`、`8e0`、`8E0`、`8.00`、`0.8e1` 在 JavaScript 里都等于 8，但 Rust 的 `serde_json` 会把它们解析成 f64，`as_u64()` 返回 `None`。签名侧若只比较数值，就会签出“Node 能签、宿主装不上”的快照，这是 P03n 的返工原因。
+
+| 输入 token | 结论 | 说明 |
+|---|---|---|
+| `1`、`7`、`10`、`9007199254740991` | 接受 | 规范十进制正整数，在安全整数范围内 |
+| `0`、`-1` | 拒绝 `INVALID_SEQUENCE` | 不是正整数，或带符号 |
+| `1.5`、`8.0`、`8e0`、`8E0`、`8.00`、`0.8e1`、`8e+0` | 拒绝 `INVALID_SEQUENCE` | 含小数点或指数，Rust 视为 f64 |
+| `"8"` | 拒绝 `INVALID_SEQUENCE` | 字符串，不是数字 token |
+| `9007199254740992` | 拒绝 `INVALID_SEQUENCE` | 超出安全整数上限（Rust 侧同样以 2^53-1 为界） |
+| 缺失 | 拒绝 `INVALID_SEQUENCE` | 目录必须声明序号 |
+
+实现方式：Node 用 `JSON.parse` 的 reviver 第三参 `context.source`（Node 24 提供）取根对象 `sequence` 的原始 token，不扫描整份 JSON，也不重新序列化；只校验 holder 是根对象的那个键，嵌套对象和字符串里的同名字样不会被误判。Rust 侧用 `serde_json::Value::as_u64()`，两者结论一致。旧版 Node 若没有 `context.source`，实现按 `source-unavailable` 失败关闭，而不是放行。
+
+同一对象出现重复 `sequence` 时，`JSON.parse` 与 `serde_json` 都只保留最后一个生效值，`context.source` 也对应生效值；本契约按生效 token 校验，测试覆盖了顺序相反的两组样本。
+
+签名侧与验签侧调用同一个检查：`signCatalog` 会解析目录并要求其 `sequence` 与传入序号一致，不一致报 `SEQUENCE_MISMATCH`；目录 token 非规范则报 `INVALID_SEQUENCE`，不会再签出宿主必拒绝的快照。
 
 ## 4. 字节布局
 
@@ -132,9 +152,11 @@ globalSignature = Ed25519_sign(secretKey, message)
 | 4 | 对 `signature || trusted comment` 做全局验签 | `INVALID_GLOBAL_SIGNATURE` |
 | 5 | 解析 trusted comment 中的序号 | `INVALID_TRUSTED_COMMENT` |
 | 6 | 按密钥状态判定可用性（active / retired 上界 / revoked） | `RETIRED_KEY`、`REVOKED_KEY` |
-| 7 | 解析目录：严格 UTF-8、无 BOM、JSON 对象、`sequence` 安全整数 | `INVALID_CATALOG`、`INVALID_SEQUENCE` |
+| 7 | 解析目录：严格 UTF-8、无 BOM、JSON 对象、`sequence` 为规范十进制 token 且是安全整数 | `INVALID_CATALOG`、`INVALID_SEQUENCE` |
 | 8 | 核对 trusted comment 序号与目录序号 | `SEQUENCE_MISMATCH` |
 | 9 | 与本地保存的最后有效快照比较 | `INVALID_STATE`、`SEQUENCE_ROLLBACK`、`SEQUENCE_CONFLICT` |
+
+签名侧在写出签名前执行第 7-8 步的同一套检查：目录缺失序号、token 非规范或与传入序号不一致时直接失败，不会产生“签名成立但宿主必拒绝”的文件。
 
 ## 6. 错误码
 
@@ -150,7 +172,7 @@ globalSignature = Ed25519_sign(secretKey, message)
 | `INVALID_SIGNATURE` | 目录字节与签名不符 | 丢弃该快照，保留旧目录 |
 | `INVALID_GLOBAL_SIGNATURE` | trusted comment 被改或键不对 | 丢弃该快照 |
 | `INVALID_CATALOG` | 不是合法 UTF-8/JSON 对象，或含 BOM | 丢弃该快照 |
-| `INVALID_SEQUENCE` | 目录序号缺失、非整数或越界 | 丢弃该快照 |
+| `INVALID_SEQUENCE` | 目录序号缺失、非数字、非规范十进制（`8.0`/`8e0`）或越界；`details.reason` 区分 `missing`/`not-number`/`not-integer`/`unsafe`/`non-canonical`/`source-unavailable` | 丢弃该快照；签名侧应修复目录序列化 |
 | `SEQUENCE_MISMATCH` | 注释序号与目录序号不一致 | 丢弃该快照并报警 |
 | `SEQUENCE_ROLLBACK` | 序号低于已保存值 | 拒绝更新，可触发重新拉取 |
 | `SEQUENCE_CONFLICT` | 同序号不同字节 | 拒绝更新，保留旧快照并报警 |
@@ -204,7 +226,7 @@ globalSignature = Ed25519_sign(secretKey, message)
 
 | 导出 | 用途 | 使用方 |
 |---|---|---|
-| `signCatalog(bytes, privateKey, { sequence, untrustedComment })` | 签原始字节，返回签名文本、摘要、key id | P15 |
+| `signCatalog(bytes, privateKey, { sequence, untrustedComment })` | 先校验目录与序号词法，再签原始字节，返回签名文本、摘要、key id | P15 |
 | `verifyCatalogSignature({ catalogBytes, signatureText, publicKey })` | 单键验签并返回目录、序号、摘要 | P15 回读、P16 |
 | `acceptCatalogSnapshot({ catalogBytes, signatureText, keyRing, state })` | 验签 + 信任 + 单调性 + 幂等 | P16 |
 | `createKeyRing(entries)` | 校验并构建预信任密钥环 | P16 |
@@ -217,7 +239,7 @@ globalSignature = Ed25519_sign(secretKey, message)
 | `digestCatalog(bytes)` | 目录 SHA-256 | P15/P16 |
 | `SIGNATURE_FILE_NAME`、`ERROR_CODES`、`MAX_*` | 固定文件名、错误码与上限 | P15/P16 |
 
-签名输入是 `Buffer`/`Uint8Array`，模块会复制一份；验签与签名都不解析或重建 JSON。`privateKey` 是 Node 的 Ed25519 `KeyObject`，可由 P15 用 `crypto.createPrivateKey()` 从发布环境的密钥材料加载，本模块不提供读取私钥文件的入口。
+签名输入是 `Buffer`/`Uint8Array`，模块会复制一份；验签与签名都不重新序列化 JSON。`signCatalog` 会读取目录根对象的 `sequence` token 以阻止误签（见 3.1），但仍只对传入的字节签名，不会改写或重建目录。`privateKey` 是 Node 的 Ed25519 `KeyObject`，可由 P15 用 `crypto.createPrivateKey()` 从发布环境的密钥材料加载，本模块不提供读取私钥文件的入口。
 
 P15 的发布顺序（契约要求，不由本模块实现）：生成并校验目录 → 用将要发布的**同一份字节**签名 → 写快照与签名 → 回读文件重新 `verifyCatalogSignature` → 再更新固定入口 `catalog.json` 与 `catalog.json.minisig`。任何重新格式化都必须重新签名。
 
@@ -287,13 +309,14 @@ tampered_ok=false err=The signature verification failed
 
 ## 11. 测试覆盖
 
-`node --test tests/signature.test.mjs` 共 46 项，覆盖：
+`node --test tests/signature.test.mjs` 共 50 项，覆盖：
 
 - 公开向量的公钥派生、逐字节签名复现、四行长度与 74/64 字节块，以及文档与实现的一致性。
 - 目录字节篡改、错误公钥、外来签名伪装 key id、全局签名与 trusted comment 篡改、`ED` 拒绝。
 - 签名文件：CRLF、缺尾换行、多余空行、第五行、非规范 Base64 与补齐位、错误长度、缺前缀、NUL/BOM/尾随空格、超长、非字符串。
 - 公钥：裸块、两行 `.pub`、CRLF、`ED` 标签、错误长度、多余行。
-- 序号：注释与目录不一致、缺失/字符串/0/小数序号、非 JSON 对象、BOM、非法 UTF-8。
+- 序号词法（P03n）：`8.0`/`8e0`/`8E0`/`8.00`/`0.8e1`/`8e+0`、`1.5`、`0`、`-1`、字符串、`9007199254740992`、缺失，签名与验签两侧都拒绝；`1`/`7`/`10`/`100`/`2^53-1` 在签名、验签、接受路径通过；嵌套对象与字符串里的 `sequence` 不误判；重复键按生效的最后一个校验。
+- 签名侧拒绝与传入序号不一致的目录、非 JSON、数组、BOM 与非法 UTF-8；验签侧用低层签名样本确认仍按 `INVALID_SEQUENCE`/`INVALID_CATALOG` 分类，而不是误报签名错误。
 - 状态：回退、同序冲突、同序同字节幂等、首次使用、损坏状态、附加字段兼容。
 - 信任：轮换上界、撤销、未知键、重复键、伪造 key id、非法状态、空环、跨键推进状态。
 - 输入：空字节、非字节、超限、越界序号、注释注入、错误私钥类型；并验证缩进/换行改变字节但签名仍只对原字节有效。
@@ -301,6 +324,7 @@ tampered_ok=false err=The signature verification failed
 ## 12. 未覆盖与后续
 
 - 未实现 P15 流水线：快照目录、递增发布、回读、固定入口更新、资产下载与校验均不在本任务。
+- 主仓 `crates/market-signature/tests/fixtures/generate.mjs` 仍用 `signCatalog` 签名“非目录/非规范序号”样本来生成 Rust 负例；P03n 后这些调用会按预期失败，需由 P03s 改用测试专用低层签名。本任务按允许写入范围未改主仓。
 - 未实现 CLI、私钥加载/加密存储、发布环境密钥注入；正式私钥仍只在发布环境。
 - 密钥轮换与撤销的**分发**（内置到哪个宿主版本、何时切换）属于 P16/P24；本文只冻结数据模型与判定规则。
 - 未实测官方 minisign/rsign CLI；Rust 互操作只用 `minisign-verify` 验证。
@@ -311,7 +335,7 @@ tampered_ok=false err=The signature verification failed
 
 | 命令 | 结果 |
 |---|---|
-| `node --test tests/signature.test.mjs` | 46 项通过，0 失败（Windows 11，Node v24.18.0） |
+| `node --test tests/signature.test.mjs` | 50 项通过，0 失败（Windows 11，Node v24.18.0） |
 | `cargo build --offline`（临时工程，`minisign-verify = "=0.2.5"`） | 通过，无网络下载 |
 | 用公开向量运行 Rust 验证器 | `legacy_ok=true`、`strict_ok=false`（`Unexpected signature algorithm`）、`tampered_ok=false` |
 | 向量长度核对 | `catalog.json` 59 字节、公钥文件 110 字节、签名文件 289 字节，SHA-256 与文档一致 |

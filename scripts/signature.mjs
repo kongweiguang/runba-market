@@ -1,7 +1,7 @@
 // @author kongweiguang
 
 /**
- * Runba 静态市场目录的 Ed25519 分离签名契约（P03m）。
+ * Runba 静态市场目录的 Ed25519 分离签名契约（P03m/P03n）。
  *
  * 为什么这样实现：
  * 1. 只对调用方交进来的原始字节签名和验签，任何路径都不重新 JSON 序列化。目录由 P15 生成，
@@ -121,6 +121,9 @@ const COMMENT_PATTERN = /^[\x20-\x7e]+$/;
 const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const DIGEST_PATTERN = /^[a-f0-9]{64}$/;
 const SEQUENCE_TEXT_PATTERN = /^[1-9][0-9]{0,15}$/;
+// 目录里的序号 token 不限制位数：先判词法形态，再由安全整数检查拒绝过大的值，
+// 这样 9007199254740992 报“超出安全整数”，而不是伪装成“不是十进制”。
+const SEQUENCE_TOKEN_PATTERN = /^[1-9][0-9]*$/;
 
 // Ed25519 的 PKCS#8 私钥与 SPKI 公钥只差固定前缀，Node 不提供“从 32 字节种子建键”的
 // 直接入口。固定前缀在测试里做往返校验，避免 Node 版本改动导致静默错位。
@@ -128,7 +131,7 @@ const PKCS8_ED25519_PREFIX = Buffer.from('302e020100300506032b657004220420', 'he
 const SPKI_ED25519_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 
 // TextDecoder 默认会静默剥离开头的 BOM（ignoreBOM=false），那样“目录不得含 BOM”的检查永远
-// 不会触发，因此显式保留 BOM 再由 parseVerifiedCatalog 拒绝。
+// 不会触发，因此显式保留 BOM 再由 decodeCatalogText 拒绝。
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /**
@@ -564,11 +567,10 @@ function readTrustedSequence(trustedComment) {
 }
 
 /**
- * 解析目录 JSON 并读取序号。此处已通过验签，所以可以安全地把字节解释为 JSON；
- * 使用 fatal UTF-8 解码拒绝非法编码，BOM 会改变键名解析，必须显式拒绝而不是静默剥离。
- * 只检查序号相关字段，目录其余结构由 P15/宿主的 schema 校验负责，避免在这里复制一份 schema。
+ * 解码目录文本。fatal UTF-8 与 BOM 检查独立于 JSON 解析：非法编码和 BOM 都属于
+ * “字节不是契约要求的目录”，与序号问题分开报 INVALID_CATALOG，宿主恢复动作不同。
  */
-function parseVerifiedCatalog(catalogBytes) {
+function decodeCatalogText(catalogBytes) {
   let text;
   try {
     text = utf8Decoder.decode(catalogBytes);
@@ -578,9 +580,40 @@ function parseVerifiedCatalog(catalogBytes) {
   if (text.charCodeAt(0) === 0xfeff) {
     throw new SignatureError(ERROR_CODES.INVALID_CATALOG, '目录不得包含 BOM');
   }
+  return text;
+}
+
+/**
+ * 解析目录并读取顶层 sequence 的原始词法。
+ *
+ * 为什么不用正则扫描整份 JSON：字符串值、嵌套对象和转义都可能包含 "sequence"，全局正则
+ * 既会误伤合法内容，也无法区分哪个才是生效字段。这里用 JSON.parse 的 reviver 第三参
+ * context.source 拿到该值在原文中的 token，只校验 holder 是根对象的那个键；不重新序列化，
+ * 也不复制目录 schema。
+ *
+ * 为什么比 JS 数值比较更严：JSON 允许 8.0、8e0 这类写法，数值等于整数 8，但 Rust
+ * serde_json 会把它们解析成 f64，u64 读取失败。签名侧若只比较数值，就会签出宿主必拒绝的
+ * 快照。因此要求 token 严格匹配 ^[1-9][0-9]*$，与 Rust 的十进制正整数词法一致。
+ *
+ * JSON.parse 对重复键只保留最后一个，reviver 也只回调一次（context.source 即生效值原文），
+ * 与 serde_json 的 Map 覆盖行为相同，因此无需额外的重复键分支。
+ */
+function parseCatalogSequence(catalogBytes) {
+  const text = decodeCatalogText(catalogBytes);
+  const candidates = [];
+  let root;
   let catalog;
   try {
-    catalog = JSON.parse(text);
+    catalog = JSON.parse(text, function reviver(key, value, context) {
+      if (key === '') {
+        root = value;
+        return value;
+      }
+      if (key === 'sequence') {
+        candidates.push({ holder: this, source: context?.source, value });
+      }
+      return value;
+    });
   } catch (error) {
     throw new SignatureError(ERROR_CODES.INVALID_CATALOG, '目录不是合法 JSON', {
       reason: error instanceof Error ? error.message : String(error),
@@ -589,13 +622,59 @@ function parseVerifiedCatalog(catalogBytes) {
   if (catalog === null || typeof catalog !== 'object' || Array.isArray(catalog)) {
     throw new SignatureError(ERROR_CODES.INVALID_CATALOG, '目录顶层必须是 JSON 对象');
   }
-  assertSequence(catalog.sequence, ERROR_CODES.INVALID_SEQUENCE, 'catalog.sequence');
-  return catalog;
+  // 只取根对象自己的 sequence：嵌套对象里的同名字段不在本契约的读取范围内。
+  const own = candidates.filter((candidate) => candidate.holder === root);
+  if (own.length === 0) {
+    throw new SignatureError(ERROR_CODES.INVALID_SEQUENCE, '目录缺少 sequence', { reason: 'missing' });
+  }
+  if (own.length > 1) {
+    // JSON.parse 会合并同名键，这里仍保留兜底：出现两个根级 sequence 说明解析器行为与
+    // 契约假设不符，宁可拒绝也不要随便挑一个。
+    throw new SignatureError(ERROR_CODES.INVALID_SEQUENCE, '目录含多个 sequence', { reason: 'duplicate' });
+  }
+  const [entry] = own;
+  if (typeof entry.value !== 'number') {
+    throw new SignatureError(ERROR_CODES.INVALID_SEQUENCE, 'catalog.sequence 必须是数字', {
+      reason: 'not-number',
+      source: entry.source,
+    });
+  }
+  if (!Number.isInteger(entry.value)) {
+    throw new SignatureError(ERROR_CODES.INVALID_SEQUENCE, 'catalog.sequence 必须是整数', {
+      reason: 'not-integer',
+      source: entry.source,
+    });
+  }
+  if (!Number.isSafeInteger(entry.value)) {
+    throw new SignatureError(ERROR_CODES.INVALID_SEQUENCE, 'catalog.sequence 超出安全整数范围', {
+      reason: 'unsafe',
+      source: entry.source,
+    });
+  }
+  if (typeof entry.source !== 'string') {
+    // 运行时没有提供 context.source（例如旧 Node）时不能假装校验过词法，直接失败关闭。
+    throw new SignatureError(ERROR_CODES.INVALID_SEQUENCE, '无法读取 sequence 的原始词法', {
+      reason: 'source-unavailable',
+    });
+  }
+  if (!SEQUENCE_TOKEN_PATTERN.test(entry.source)) {
+    throw new SignatureError(ERROR_CODES.INVALID_SEQUENCE, 'catalog.sequence 必须是规范十进制正整数', {
+      reason: 'non-canonical',
+      source: entry.source,
+    });
+  }
+  const sequence = entry.value;
+  assertSequence(sequence, ERROR_CODES.INVALID_SEQUENCE, 'catalog.sequence');
+  return { catalog, sequence };
 }
 
 /**
- * 签名目录字节并产出完整签名文件。调用方必须显式给出序号，函数不解析 JSON：
- * 序号同时写入 trusted comment 与被签名字节，签名侧不猜目录内容，验证侧再核对两者一致。
+ * 签名目录字节并产出完整签名文件。
+ *
+ * 为什么签名前要解析目录：trusted comment 的序号来自显式参数，目录自身也声明序号。
+ * 只信参数而比较数值，会让 "sequence": 8.0 在 Node 里等于 8 并通过，Rust 的 u64 却拒绝，
+ * 形成“签得出来、客户端装不上”的坏快照。这里复用验签侧的 parseCatalogSequence，确保
+ * 序列化、签名和宿主验证只认同一种规范十进制词法。
  *
  * 签名后立即用公钥自检，是为了在发布前就拦住 DER 前缀、KeyObject 类型或换行拼装错误；
  * 一旦把无效快照推到固定入口，回读校验只能事后发现，恢复成本更高。
@@ -609,6 +688,13 @@ export function signCatalog(catalogBytes, privateKey, options = {}) {
     ERROR_CODES.INVALID_INPUT,
     'untrustedComment',
   );
+  const { sequence: catalogSequence } = parseCatalogSequence(bytes);
+  if (catalogSequence !== sequence) {
+    throw new SignatureError(ERROR_CODES.SEQUENCE_MISMATCH, '传入序号与目录序号不一致', {
+      trustedSequence: sequence,
+      catalogSequence,
+    });
+  }
   const publicKeyBytes = exportPublicKeyBytes(createPublicKey(key));
   const keyId = deriveKeyId(publicKeyBytes);
   const trustedComment = buildTrustedComment(sequence);
@@ -643,7 +729,8 @@ export function signCatalog(catalogBytes, privateKey, options = {}) {
 
 /**
  * 用宿主预信任的单把公钥验证目录快照。返回解析后的目录与摘要，宿主不必二次解析。
- * 验证顺序固定为：签名文件格式 → key id → 目录字节 → trusted comment → 序号 → JSON。
+ * 验证顺序固定为：签名文件格式 → key id → 目录字节 → trusted comment → 序号词法 → 一致性。
+ * 目录序号必须写成规范十进制正整数（8.0、8e0 拒绝），与 Rust serde_json 的 u64 读取一致。
  * 这里不做单调性判断，单调性需要持久状态，由 acceptCatalogSnapshot 负责。
  */
 export function verifyCatalogSignature({ catalogBytes, signatureText, publicKey }) {
@@ -664,11 +751,11 @@ export function verifyCatalogSignature({ catalogBytes, signatureText, publicKey 
   const parsed = parseSignatureFile(signatureText);
   verifyCore({ catalogBytes: bytes, parsed, publicKey: publicKeyBytes, expectedKeyId: keyId });
   const sequence = readTrustedSequence(parsed.trustedComment);
-  const catalog = parseVerifiedCatalog(bytes);
-  if (catalog.sequence !== sequence) {
+  const { catalog, sequence: catalogSequence } = parseCatalogSequence(bytes);
+  if (catalogSequence !== sequence) {
     throw new SignatureError(ERROR_CODES.SEQUENCE_MISMATCH, 'trusted comment 序号与目录序号不一致', {
       trustedSequence: sequence,
-      catalogSequence: catalog.sequence,
+      catalogSequence,
     });
   }
   return Object.freeze({
@@ -820,11 +907,11 @@ export function acceptCatalogSnapshot({ catalogBytes, signatureText, keyRing, st
   verifyCore({ catalogBytes: bytes, parsed, publicKey: entry.publicKey, expectedKeyId: entry.keyId });
   const sequence = readTrustedSequence(parsed.trustedComment);
   keyRing.assertUsable(entry, sequence);
-  const catalog = parseVerifiedCatalog(bytes);
-  if (catalog.sequence !== sequence) {
+  const { catalog, sequence: catalogSequence } = parseCatalogSequence(bytes);
+  if (catalogSequence !== sequence) {
     throw new SignatureError(ERROR_CODES.SEQUENCE_MISMATCH, 'trusted comment 序号与目录序号不一致', {
       trustedSequence: sequence,
-      catalogSequence: catalog.sequence,
+      catalogSequence,
     });
   }
   const digest = createHash('sha256').update(bytes).digest('hex');

@@ -1,18 +1,20 @@
 // @author kongweiguang
 
 /**
- * 市场签名契约（P03m）的字节级回归测试。
+ * 市场签名契约（P03m/P03n）的字节级回归测试。
  *
  * 组织方式说明：签名实现最容易出错的不是“算得对不对”，而是边界口径——被签的是哪段字节、
  * 非法格式是否被宽松接受、序号判断发生在验签之前还是之后、轮换后旧键能否继续签新序号。
- * 因此用例按字节/格式/序号状态/信任选择分组，并且刻意用“非法 JSON 但签名错误”的样本
- * 证明验签先于解析，用“同序同字节重试”证明幂等不是偶然。
+ * 因此用例按字节/格式/序号词法/信任选择分组，并且刻意用“非法 JSON 但签名错误”的样本
+ * 证明验签先于解析，用“同序同字节重试”证明幂等不是偶然。P03n 起签名与验签共用同一份
+ * 序号 token 词法检查：8.0、8e0 这类数值等于 8 的写法不会再被 JS 归一后签出。
  *
  * 测试只使用内存中的临时密钥；公开向量的种子是 00..1f，公开即不可用于发布。
  */
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { createPublicKey, sign as signRawDetached } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import {
@@ -22,6 +24,7 @@ import {
   MAX_SEQUENCE,
   SIGNATURE_FILE_NAME,
   acceptCatalogSnapshot,
+  buildTrustedComment,
   createKeyPairFromSeed,
   createKeyRing,
   deriveKeyId,
@@ -62,6 +65,39 @@ function expectCode(run, code) {
     assert.equal(error.name, 'SignatureError', `期望 SignatureError，实际 ${error?.name}`);
     assert.equal(error.code, code, `期望 ${code}，实际 ${error.code}：${error.message}`);
     return true;
+  });
+}
+
+/** 断言序号词法错误的具体原因，避免“拒绝”掩盖成错误的拒绝理由。 */
+function expectSequenceReason(run, reason) {
+  assert.throws(run, (error) => {
+    assert.equal(error.name, 'SignatureError');
+    assert.equal(error.code, ERROR_CODES.INVALID_SEQUENCE, `期望 INVALID_SEQUENCE，实际 ${error.code}`);
+    assert.equal(error.details.reason, reason, `期望 reason=${reason}，实际 ${error.details.reason}`);
+    return true;
+  });
+}
+
+/**
+ * 测试专用低层签名器：直接对任意字节生成契约格式。
+ * 为什么需要它：signCatalog 现在拒绝签出宿主会拒绝的目录，但验签分支仍必须能处理
+ * “签名合法、内容非法”的样本；这里只复用格式函数与 Node 的 Ed25519，不复制生产判断。
+ */
+function signRaw(bytes, privateKey, { sequence, untrustedComment } = {}) {
+  const trustedComment = buildTrustedComment(sequence);
+  const signature = signRawDetached(null, bytes, privateKey);
+  const globalSignature = signRawDetached(
+    null,
+    Buffer.concat([signature, Buffer.from(trustedComment, 'utf8')]),
+    privateKey,
+  );
+  const spki = createPublicKey(privateKey).export({ format: 'der', type: 'spki' });
+  return encodeSignatureFile({
+    keyId: deriveKeyId(spki.subarray(-32)),
+    signature,
+    trustedComment,
+    globalSignature,
+    untrustedComment,
   });
 }
 
@@ -418,53 +454,149 @@ describe('公钥文本', () => {
 });
 
 describe('序号与持久状态', () => {
-  it('trusted comment 序号与目录序号必须一致', () => {
-    const signed = signCatalog(CATALOG, pair.privateKey, { sequence: 8 });
+  it('trusted comment 序号与目录序号必须一致，签名侧也不允许错配', () => {
+    // 签名侧：目录 7、传入 8，必须在写出签名前失败，否则会产出自相矛盾的快照。
+    expectCode(() => signCatalog(CATALOG, pair.privateKey, { sequence: 8 }), ERROR_CODES.SEQUENCE_MISMATCH);
+    // 验签侧：低层签名器构造“签名成立但序号错配”的样本。
+    const signatureText = signRaw(CATALOG, pair.privateKey, { sequence: 8 });
     expectCode(
       () =>
         verifyCatalogSignature({
           catalogBytes: CATALOG,
-          signatureText: signed.signatureText,
+          signatureText,
           publicKey: VECTOR_PUBLIC_KEY_TEXT,
         }),
       ERROR_CODES.SEQUENCE_MISMATCH,
     );
   });
 
-  it('目录缺少规范序号时报序号错误', () => {
-    for (const text of [
-      '{\n  "schemaVersion": 1,\n  "plugins": []\n}\n',
-      '{\n  "schemaVersion": 1,\n  "sequence": "7",\n  "plugins": []\n}\n',
-      '{\n  "schemaVersion": 1,\n  "sequence": 0,\n  "plugins": []\n}\n',
-      '{\n  "schemaVersion": 1,\n  "sequence": 1.5,\n  "plugins": []\n}\n',
-    ]) {
-      const bytes = Buffer.from(text, 'utf8');
-      const signed = signCatalog(bytes, pair.privateKey, { sequence: 7 });
-      expectCode(
+  it('签名和验签都拒绝非规范十进制序号词法', () => {
+    const cases = [
+      ['{"schemaVersion":1,"plugins":[]}', 'missing'],
+      ['{"schemaVersion":1,"sequence":"8"}', 'not-number'],
+      ['{"schemaVersion":1,"sequence":1.5}', 'not-integer'],
+      ['{"schemaVersion":1,"sequence":0}', 'non-canonical'],
+      ['{"schemaVersion":1,"sequence":-1}', 'non-canonical'],
+      ['{"schemaVersion":1,"sequence":8.0}', 'non-canonical'],
+      ['{"schemaVersion":1,"sequence":8e0}', 'non-canonical'],
+      ['{"schemaVersion":1,"sequence":8E0}', 'non-canonical'],
+      ['{"schemaVersion":1,"sequence":8.00}', 'non-canonical'],
+      ['{"schemaVersion":1,"sequence":0.8e1}', 'non-canonical'],
+      ['{"schemaVersion":1,"sequence":8e+0}', 'non-canonical'],
+      ['{"schemaVersion":1,"sequence":9007199254740992}', 'unsafe'],
+    ];
+    for (const [json, reason] of cases) {
+      const bytes = Buffer.from(`${json}\n`, 'utf8');
+      // 签名侧：选项序号 8 本身合法，拒绝必须来自目录 token，而不是“参数错误”。
+      expectSequenceReason(() => signCatalog(bytes, pair.privateKey, { sequence: 8 }), reason);
+      // 验签侧：签名覆盖的就是这些字节，密码学上成立，客户端仍必须按词法拒绝。
+      const signatureText = signRaw(bytes, pair.privateKey, { sequence: 8 });
+      expectSequenceReason(
         () =>
           verifyCatalogSignature({
             catalogBytes: bytes,
-            signatureText: signed.signatureText,
+            signatureText,
             publicKey: VECTOR_PUBLIC_KEY_TEXT,
           }),
-        ERROR_CODES.INVALID_SEQUENCE,
+        reason,
       );
     }
   });
 
-  it('合法签名但目录不是 JSON 对象时报目录错误', () => {
+  it('8.0 / 8e0 不会被 JS 数值归一后放行，并保留原始 token 便于诊断', () => {
+    for (const token of ['8.0', '8e0', '8E0', '8.00', '0.8e1', '8e+0']) {
+      const bytes = Buffer.from(`{"sequence":${token}}\n`, 'utf8');
+      assert.throws(
+        () => signCatalog(bytes, pair.privateKey, { sequence: 8 }),
+        (error) => {
+          assert.equal(error.code, ERROR_CODES.INVALID_SEQUENCE);
+          assert.equal(error.details.reason, 'non-canonical');
+          assert.equal(error.details.source, token);
+          return true;
+        },
+      );
+    }
+  });
+
+  it('规范十进制序号在签名、验签和接受路径上一致，包括两位数与安全整数上限', () => {
+    const ring = createKeyRing([{ publicKey: VECTOR_PUBLIC_KEY_TEXT, status: 'active' }]);
+    for (const sequence of [1, 7, 10, 100, MAX_SEQUENCE]) {
+      const bytes = catalogBytes(sequence);
+      const signed = signCatalog(bytes, pair.privateKey, { sequence });
+      assert.equal(signed.trustedComment, `runba-market catalog sequence=${sequence}`);
+      const verified = verifyCatalogSignature({
+        catalogBytes: bytes,
+        signatureText: signed.signatureText,
+        publicKey: VECTOR_PUBLIC_KEY_TEXT,
+      });
+      assert.equal(verified.sequence, sequence);
+      assert.equal(verified.catalog.sequence, sequence);
+      const accepted = acceptCatalogSnapshot({
+        catalogBytes: bytes,
+        signatureText: signed.signatureText,
+        keyRing: ring,
+      });
+      assert.equal(accepted.sequence, sequence);
+      assert.equal(accepted.idempotent, false);
+    }
+  });
+
+  it('只校验根对象的 sequence token，不扫描嵌套值或字符串内容', () => {
+    // 这份样本故意不是合法目录（含多余字段），只用于证明词法检查按 holder 定位；
+    // 目录结构校验由 P15 的 schema 完成，这里不复制它。
+    const bytes = Buffer.from(
+      '{"schemaVersion":1,"sequence":7,"plugins":[{"sequence":8.0}],"note":"value sequence: 9.0"}\n',
+      'utf8',
+    );
+    const signed = signCatalog(bytes, pair.privateKey, { sequence: 7 });
+    const verified = verifyCatalogSignature({
+      catalogBytes: bytes,
+      signatureText: signed.signatureText,
+      publicKey: VECTOR_PUBLIC_KEY_TEXT,
+    });
+    assert.equal(verified.sequence, 7);
+  });
+
+  it('重复 sequence 以生效的最后一个为准，与 serde_json 的覆盖行为一致', () => {
+    const lastCanonical = Buffer.from('{"sequence":8.5,"sequence":8}\n', 'utf8');
+    const signed = signCatalog(lastCanonical, pair.privateKey, { sequence: 8 });
+    assert.equal(
+      verifyCatalogSignature({
+        catalogBytes: lastCanonical,
+        signatureText: signed.signatureText,
+        publicKey: VECTOR_PUBLIC_KEY_TEXT,
+      }).sequence,
+      8,
+    );
+
+    const lastFloat = Buffer.from('{"sequence":8,"sequence":8.0}\n', 'utf8');
+    expectSequenceReason(() => signCatalog(lastFloat, pair.privateKey, { sequence: 8 }), 'non-canonical');
+    const signatureText = signRaw(lastFloat, pair.privateKey, { sequence: 8 });
+    expectSequenceReason(
+      () =>
+        verifyCatalogSignature({
+          catalogBytes: lastFloat,
+          signatureText,
+          publicKey: VECTOR_PUBLIC_KEY_TEXT,
+        }),
+      'non-canonical',
+    );
+  });
+
+  it('签名侧拒绝非目录字节，验签侧对同类已签样本仍报目录错误', () => {
     for (const bytes of [
       Buffer.from('[]\n', 'utf8'),
       Buffer.from('not json\n', 'utf8'),
       Buffer.from('\uFEFF{"sequence":7}\n', 'utf8'),
       Buffer.from([0xff, 0xfe, 0x00]),
     ]) {
-      const signed = signCatalog(bytes, pair.privateKey, { sequence: 7 });
+      expectCode(() => signCatalog(bytes, pair.privateKey, { sequence: 7 }), ERROR_CODES.INVALID_CATALOG);
+      const signatureText = signRaw(bytes, pair.privateKey, { sequence: 7 });
       expectCode(
         () =>
           verifyCatalogSignature({
             catalogBytes: bytes,
-            signatureText: signed.signatureText,
+            signatureText,
             publicKey: VECTOR_PUBLIC_KEY_TEXT,
           }),
         ERROR_CODES.INVALID_CATALOG,
