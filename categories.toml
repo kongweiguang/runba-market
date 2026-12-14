@@ -1,0 +1,23 @@
+# @author kongweiguang
+
+schemaVersion = 1
+
+[[categories]]
+id = "developer-tools"
+name = "开发工具"
+description = "面向开发、调试和数据处理场景的工具。"
+
+[[categories]]
+id = "productivity"
+name = "效率"
+description = "启动、计算、文本与日常工作流工具。"
+
+[[categories]]
+id = "security"
+name = "安全隐私"
+description = "密码、本地敏感数据与隐私保护工具。"
+
+[[categories]]
+id = "utilities"
+name = "实用工具"
+description = "编码、二维码、剪贴板等通用小工具。"

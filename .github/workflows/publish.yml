@@ -1,0 +1,124 @@
+# @author kongweiguang
+# 生产发布前置（全部通过后才允许发布，缺一即拒绝）：
+# 1. 专用 self-hosted runner，标签 [self-hosted, windows, runba-market-publish]，不落在临时 hosted runner。
+# 2. 受保护的 GitHub Environment: market-production（配置必需审核人与生产 secret）。
+# 3. 仓库 Variables：RUNBA_MAIN_REPOSITORY（真实主仓 owner/runba）、RUNBA_MAIN_REF（固定已验证 40 位提交 SHA，
+#    例如 P03 v1 e6e2fe8368ba58f057e26506ebcc48789c0b5ccb）、RUNBA_MARKET_SITE_DIR（受控持久站点挂载的绝对路径，
+#    必须位于工作区外并含 .runba-market-mount 标记文件）、RUNBA_MARKET_READBACK_URL（指向同一持久站点的公网 HTTPS 地址）。
+# 4. 可选 Variables：RUNBA_MARKET_ASSET_DIR（持久隔离资产目录）、RUNBA_MARKET_ASSET_HOSTS（远程资产允许主机清单）。
+# 5. Environment Secret：RUNBA_MARKET_PRIVATE_KEY_PEM（只在最后一步注入，不进入 checkout/verify）。
+# 站点持久化由专用 runner 的受控挂载负责，不提供空 hosted runner 落盘或未配置的外部同步；缺少挂载/凭据时拒绝。
+name: market-publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "输入 publish 才会进入生产发布任务；缺少正式配置会拒绝"
+        required: true
+        type: choice
+        options:
+          - no
+          - publish
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: ${{ inputs.confirm == 'publish' }}
+    runs-on: [self-hosted, windows, runba-market-publish]
+    environment: market-production
+    concurrency:
+      group: market-publish
+      cancel-in-progress: false
+    steps:
+      - name: Validate required configuration and persistent mount
+        shell: pwsh
+        env:
+          RUNBA_MAIN_REPOSITORY: ${{ vars.RUNBA_MAIN_REPOSITORY }}
+          RUNBA_MAIN_REF: ${{ vars.RUNBA_MAIN_REF }}
+          RUNBA_MARKET_SITE_DIR: ${{ vars.RUNBA_MARKET_SITE_DIR }}
+          RUNBA_MARKET_READBACK_URL: ${{ vars.RUNBA_MARKET_READBACK_URL }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:RUNBA_MAIN_REPOSITORY)) {
+            throw '缺少仓库变量 RUNBA_MAIN_REPOSITORY（真实主仓 owner/runba）'
+          }
+          if ($env:RUNBA_MAIN_REF -notmatch '^[0-9a-f]{40}$') {
+            throw 'RUNBA_MAIN_REF 必须是固定已验证的 40 位小写提交 SHA，不能使用分支名'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:RUNBA_MARKET_READBACK_URL)) {
+            throw '缺少仓库变量 RUNBA_MARKET_READBACK_URL（持久站点的公网 HTTPS 回读地址）'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:RUNBA_MARKET_SITE_DIR)) {
+            throw '缺少仓库变量 RUNBA_MARKET_SITE_DIR（专用 runner 上的持久站点挂载目录）'
+          }
+          if (-not [IO.Path]::IsPathRooted($env:RUNBA_MARKET_SITE_DIR)) {
+            throw 'RUNBA_MARKET_SITE_DIR 必须是受控持久挂载的绝对路径，拒绝相对路径'
+          }
+          if (-not (Test-Path -LiteralPath $env:RUNBA_MARKET_SITE_DIR -PathType Container)) {
+            throw 'RUNBA_MARKET_SITE_DIR 不存在或不是已挂载目录；拒绝在空 runner 上创建临时站点'
+          }
+          $site = (Resolve-Path -LiteralPath $env:RUNBA_MARKET_SITE_DIR).Path
+          $workspace = (Resolve-Path -LiteralPath $env:GITHUB_WORKSPACE).Path
+          if ($site -ieq $workspace -or $site.StartsWith($workspace + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'RUNBA_MARKET_SITE_DIR 不得位于临时工作区内，必须使用受控持久挂载'
+          }
+          $mountMarker = Join-Path $site '.runba-market-mount'
+          if (-not (Test-Path -LiteralPath $mountMarker -PathType Leaf)) {
+            throw '持久站点挂载缺少 .runba-market-mount 标记文件；拒绝空 hosted runner 丢失历史'
+          }
+
+      - name: Checkout market into sibling runba-market
+        uses: actions/checkout@v4
+        with:
+          path: runba-market
+          persist-credentials: false
+
+      - name: Checkout pinned main repository into sibling runba
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.RUNBA_MAIN_REPOSITORY }}
+          ref: ${{ vars.RUNBA_MAIN_REF }}
+          path: runba
+          persist-credentials: false
+
+      - name: Verify sibling checkout layout and pinned revision
+        shell: pwsh
+        working-directory: ${{ github.workspace }}
+        env:
+          RUNBA_MAIN_REF: ${{ vars.RUNBA_MAIN_REF }}
+        run: |
+          if (-not (Test-Path 'runba-market/scripts/signature.mjs')) {
+            throw '市场仓必须检出到 runba-market/'
+          }
+          if (-not (Test-Path 'runba/sdk/src/index.ts')) {
+            throw '主仓 SDK 必须位于同父目录 runba/sdk/src/index.ts'
+          }
+          $head = (git -C runba rev-parse HEAD).Trim()
+          if ($head -ne $env:RUNBA_MAIN_REF) {
+            throw "主仓检出提交 $head 与固定 RUNBA_MAIN_REF $($env:RUNBA_MAIN_REF) 不一致"
+          }
+
+      - name: Verify market without production secrets
+        shell: pwsh
+        working-directory: ${{ github.workspace }}/runba-market
+        env:
+          RUNBA_MARKET_ASSET_DIR: ${{ vars.RUNBA_MARKET_ASSET_DIR }}
+          RUNBA_MARKET_ASSET_HOSTS: ${{ vars.RUNBA_MARKET_ASSET_HOSTS }}
+        run: npm run verify
+
+      - name: Publish to mounted persistent site (only step holding secret)
+        shell: pwsh
+        working-directory: ${{ github.workspace }}/runba-market
+        env:
+          RUNBA_MARKET_PRIVATE_KEY_PEM: ${{ secrets.RUNBA_MARKET_PRIVATE_KEY_PEM }}
+          RUNBA_MARKET_READBACK_URL: ${{ vars.RUNBA_MARKET_READBACK_URL }}
+          RUNBA_MARKET_SITE_DIR: ${{ vars.RUNBA_MARKET_SITE_DIR }}
+          RUNBA_MARKET_ASSET_DIR: ${{ vars.RUNBA_MARKET_ASSET_DIR }}
+          RUNBA_MARKET_ASSET_HOSTS: ${{ vars.RUNBA_MARKET_ASSET_HOSTS }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:RUNBA_MARKET_PRIVATE_KEY_PEM)) {
+            throw '生产发布需要 environment market-production 密钥 RUNBA_MARKET_PRIVATE_KEY_PEM；缺少配置拒绝执行'
+          }
+          node scripts/runba-market.mjs publish

@@ -1,0 +1,7 @@
+# @author kongweiguang
+# 目录与签名按原始字节签名，禁止 Git 换行转换。
+public/catalog.json -text
+public/catalog.json.minisig -text
+public/snapshots/**/catalog.json -text
+public/snapshots/**/catalog.json.minisig -text
+*.runba binary
