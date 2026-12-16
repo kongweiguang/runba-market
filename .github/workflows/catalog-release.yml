@@ -1,0 +1,76 @@
+# @author kongweiguang
+name: catalog-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: '选择 publish 发布正式签名目录'
+        type: choice
+        required: true
+        default: 'no'
+        options: ['no', 'publish']
+      runba_ref:
+        description: 'kongweiguang/runba 的可信 SDK 分支、标签或提交 SHA'
+        type: string
+        default: main
+
+permissions:
+  contents: write
+
+# 两个文件无法一次替换。防止并发任务读取同一基线或中途取消上传。
+concurrency:
+  group: runba-market-catalog-v1
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: ${{ inputs.confirm == 'publish' && github.repository == 'kongweiguang/runba-market' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: runba-market
+    steps:
+      - name: Check out the market
+        uses: actions/checkout@v6
+        with:
+          path: runba-market
+          persist-credentials: false
+
+      - name: Check out the Runba SDK
+        uses: actions/checkout@v6
+        with:
+          repository: kongweiguang/runba
+          ref: ${{ inputs.runba_ref || 'main' }}
+          path: runba
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Verify registrations, tests and README without signing credentials
+        env:
+          RUNBA_MARKET_ASSET_HOSTS: github.com,objects.githubusercontent.com,release-assets.githubusercontent.com
+        run: |
+          npm run verify
+          git diff --exit-code -- README.md
+
+      - name: Check the published baseline and build the next catalog
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-github-release.mjs prepare
+
+      - name: Sign and verify locally
+        env:
+          RUNBA_MARKET_CATALOG_SHA256: ${{ steps.prepare.outputs.sha256 }}
+          RUNBA_MARKET_PRIVATE_KEY_PEM: ${{ secrets.RUNBA_MARKET_PRIVATE_KEY_PEM }}
+        run: node scripts/publish-github-release.mjs sign
+
+      - name: Publish immutable snapshot, update catalog-v1 and verify public downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-github-release.mjs publish

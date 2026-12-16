@@ -1,0 +1,19 @@
+# @author kongweiguang
+schemaVersion = 1
+id = "runba.calculator"
+name = "计算稿纸"
+summary = "四则运算、括号、百分比与常用函数，支持即时结果和计算稿纸界面。"
+localized = [{ locale = "en", name = "Calculator Notepad", summary = "Evaluate arithmetic, parentheses, percentages, and common functions with instant results and a calculation scratchpad." }, { locale = "zh-CN", name = "计算稿纸", summary = "四则运算、括号、百分比与常用函数，支持即时结果和计算稿纸界面。" }]
+publisher = { id = "runba", name = "Runba" }
+categories = ["productivity"]
+repository = "https://github.com/kongweiguang/runba-plugins"
+docs = "https://github.com/kongweiguang/runba-plugins/tree/v0.1.0/plugins/calculator"
+icon = "https://raw.githubusercontent.com/kongweiguang/runba-plugins/v0.1.0/plugins/calculator/icon.png"
+
+[[versions]]
+version = "0.1.0"
+publishedAt = "2026-12-16T15:00:00Z"
+downloadUrl = "https://github.com/kongweiguang/runba-plugins/releases/download/v0.1.0/runba.calculator-0.1.0.runba"
+assetUrl = "https://github.com/kongweiguang/runba-plugins/releases/download/v0.1.0/runba.calculator-0.1.0.runba"
+size = 115796
+sha256 = "41076dc4d70a8762750a0b74b7be9b4e5e155a3f4349bc1db634b422cd32c96e"

@@ -8,7 +8,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test tests/signature.test.mjs tests/toml.test.mjs tests/registry.test.mjs tests/catalog.test.mjs tests/publish.test.mjs tests/repo.test.mjs",
+    "test": "node --test tests/signature.test.mjs tests/toml.test.mjs tests/registry.test.mjs tests/catalog.test.mjs tests/publish.test.mjs tests/github-release.test.mjs tests/repo.test.mjs",
     "check": "node scripts/runba-market.mjs check",
     "build": "node scripts/runba-market.mjs build",
     "publish": "node scripts/runba-market.mjs publish",

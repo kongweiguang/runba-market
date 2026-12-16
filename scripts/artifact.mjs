@@ -134,6 +134,52 @@ export function validateRemoteAssetUrl(value, { policy = ASSET_POLICIES.PRODUCTI
   return url;
 }
 
+/** GitHub 公开下载入口与它实际使用的两个 Release CDN，禁止后缀通配。 */
+export const GITHUB_RELEASE_HOSTS = Object.freeze([
+  'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com',
+]);
+
+/**
+ * 登记 URL 仍须以 .runba 结尾。只有 GitHub Release 跳到专用 CDN 时才接受无后缀的对象路径。
+ * 目录回读也走这段逻辑，沿用调用方的超时和无缓存选项，不向 CDN 转发任何凭据。
+ */
+export async function fetchWithRedirects(url, init, {
+  fetchImpl = fetch,
+  allowedHosts = GITHUB_RELEASE_HOSTS,
+  maxRedirects = MAX_REDIRECTS,
+  validateOtherRedirect,
+} = {}) {
+  const githubRelease = /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\//u.test(url);
+  let current = url;
+  for (let redirect = 0; ; redirect += 1) {
+    const response = await fetchImpl(current, { ...init, redirect: 'manual' });
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const location = response.headers.get('location');
+    await cancelBody(response);
+    if (!location) throw new MarketError('ASSET_DOWNLOAD_FAILED', '远程下载重定向缺少 Location');
+    if (redirect >= maxRedirects) throw new MarketError('ASSET_DOWNLOAD_FAILED', '远程下载重定向次数超过上限');
+    let next;
+    try {
+      next = new URL(location, current);
+    } catch {
+      throw new MarketError('ASSET_DOWNLOAD_FAILED', '远程下载重定向地址非法');
+    }
+    const cdn = githubRelease && GITHUB_RELEASE_HOSTS.includes(next.hostname) && next.hostname !== 'github.com';
+    if (cdn) {
+      if (!allowedHosts.some((host) => host.toLowerCase() === next.hostname)
+        || !next.pathname.startsWith('/github-production-release-asset/')
+        || next.hash || checkUrl(location, 'catalog-page') !== undefined) {
+        throw new MarketError('ASSET_URL_FORBIDDEN', 'GitHub Release CDN 地址不符合下载策略');
+      }
+    } else if (validateOtherRedirect) {
+      validateOtherRedirect(next.href);
+    } else {
+      throw new MarketError('ASSET_URL_FORBIDDEN', '目录回读只允许跳转到 GitHub Release CDN');
+    }
+    current = next.href;
+  }
+}
+
 /**
  * 受限远程下载登记资产：逐跳校验重定向、超时、大小上限并流式读取。
  * 为什么不直接 fetch().arrayBuffer()：不受限响应可能在到达内存后才超限，重定向也可能
@@ -152,74 +198,61 @@ export async function downloadAsset(url, options = {}) {
     throw new MarketError('ASSET_SIZE_MISMATCH', '登记 size 超出允许范围');
   }
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new MarketError('ASSET_DOWNLOAD_FAILED', '下载超时配置非法');
-  let current = url;
-  for (let redirect = 0; redirect <= maxRedirects; redirect += 1) {
-    validateRemoteAssetUrl(current, { policy, allowedHosts });
-    let response;
-    try {
-      response = await fetchImpl(current, {
-        method: 'GET',
-        redirect: 'manual',
-        signal: AbortSignal.timeout(timeoutMs),
-        headers: { accept: 'application/octet-stream' },
-      });
-    } catch (error) {
-      throw downloadFailure(error, current);
-    }
-    if ([301, 302, 303, 307, 308].includes(response.status)) {
-      const location = response.headers.get('location');
-      await cancelBody(response);
-      if (!location) throw new MarketError('ASSET_DOWNLOAD_FAILED', '远程下载重定向缺少 Location');
-      if (redirect === maxRedirects) throw new MarketError('ASSET_DOWNLOAD_FAILED', '远程下载重定向次数超过上限');
-      try {
-        current = new URL(location, current).toString();
-      } catch {
-        throw new MarketError('ASSET_DOWNLOAD_FAILED', '远程下载重定向地址非法');
-      }
-      continue;
-    }
-    if (response.status !== 200) {
-      await cancelBody(response);
-      throw new MarketError('ASSET_DOWNLOAD_FAILED', `远程资产返回 HTTP ${response.status}`);
-    }
-    const contentLength = response.headers.get('content-length');
-    if (contentLength !== null && /^[0-9]+$/u.test(contentLength)) {
-      const declared = Number(contentLength);
-      if (Number.isSafeInteger(declared) && declared > expectedSize) {
-        await cancelBody(response);
-        throw new MarketError('ASSET_SIZE_MISMATCH', '远程资产 Content-Length 超过登记大小', { expected: expectedSize, declared });
-      }
-    }
-    const chunks = [];
-    let total = 0;
-    if (!response.body) throw new MarketError('ASSET_DOWNLOAD_FAILED', '远程资产响应缺少正文');
-    const reader = response.body.getReader();
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
-        if (total > expectedSize) {
-          await reader.cancel().catch(() => {});
-          throw new MarketError('ASSET_SIZE_MISMATCH', '远程资产正文超过登记大小', { expected: expectedSize });
-        }
-        chunks.push(Buffer.from(value));
-      }
-    } catch (error) {
-      await reader.cancel().catch(() => {});
-      if (error instanceof MarketError) throw error;
-      throw downloadFailure(error, current);
-    }
-    const bytes = Buffer.concat(chunks, total);
-    if (bytes.length !== expectedSize) {
-      throw new MarketError('ASSET_SIZE_MISMATCH', '远程资产大小与登记不一致', {
-        expected: expectedSize,
-        actual: bytes.length,
-      });
-    }
-    return bytes;
+  validateRemoteAssetUrl(url, { policy, allowedHosts });
+  let response;
+  try {
+    response = await fetchWithRedirects(url, {
+      method: 'GET',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: { accept: 'application/octet-stream' },
+    }, {
+      fetchImpl, allowedHosts, maxRedirects,
+      validateOtherRedirect: (target) => validateRemoteAssetUrl(target, { policy, allowedHosts }),
+    });
+  } catch (error) {
+    if (error instanceof MarketError) throw error;
+    throw downloadFailure(error, url);
   }
-  throw new MarketError('ASSET_DOWNLOAD_FAILED', '远程下载重定向次数超过上限');
+  if (response.status !== 200) {
+    await cancelBody(response);
+    throw new MarketError('ASSET_DOWNLOAD_FAILED', `远程资产返回 HTTP ${response.status}`);
+  }
+  const contentLength = response.headers.get('content-length');
+  if (contentLength !== null && /^[0-9]+$/u.test(contentLength)) {
+    const declared = Number(contentLength);
+    if (Number.isSafeInteger(declared) && declared > expectedSize) {
+      await cancelBody(response);
+      throw new MarketError('ASSET_SIZE_MISMATCH', '远程资产 Content-Length 超过登记大小', { expected: expectedSize, declared });
+    }
+  }
+  const chunks = [];
+  let total = 0;
+  if (!response.body) throw new MarketError('ASSET_DOWNLOAD_FAILED', '远程资产响应缺少正文');
+  const reader = response.body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > expectedSize) {
+        await reader.cancel().catch(() => {});
+        throw new MarketError('ASSET_SIZE_MISMATCH', '远程资产正文超过登记大小', { expected: expectedSize });
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    if (error instanceof MarketError) throw error;
+    throw downloadFailure(error, url);
+  }
+  const bytes = Buffer.concat(chunks, total);
+  if (bytes.length !== expectedSize) {
+    throw new MarketError('ASSET_SIZE_MISMATCH', '远程资产大小与登记不一致', {
+      expected: expectedSize,
+      actual: bytes.length,
+    });
+  }
+  return bytes;
 }
 
 /** 取消未读取的响应体，避免连接池因重定向或错误响应泄漏。 */

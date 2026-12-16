@@ -2,7 +2,8 @@
 # 配置前置（仓库 Variables）：
 # - RUNBA_MAIN_REPOSITORY：真实主仓（owner/runba），将检出到与 runba-market 同父目录的 runba/
 # - RUNBA_MAIN_REF：固定已验证提交的 40 位小写 SHA（例如 P03 v1 e6e2fe8368ba58f057e26506ebcc48789c0b5ccb），拒绝 main/master 浮动引用
-# 可选：RUNBA_MARKET_ASSET_HOSTS（逗号分隔的主机清单）；CI 不需要任何生产密钥。
+# CI 只运行离线登记校验与测试，不下载登记资产，也不需要资产主机清单或生产密钥。
+# 远程包下载、目录构建与签名由 catalog-release.yml / publish.yml 在正式发布流程中执行。
 name: market-ci
 
 on:
@@ -61,11 +62,10 @@ jobs:
             throw "主仓检出提交 $head 与固定 RUNBA_MAIN_REF $($env:RUNBA_MAIN_REF) 不一致"
           }
 
-      - name: Verify market in runba-market working directory
+      - name: Verify market offline in runba-market working directory
         shell: pwsh
         working-directory: ${{ github.workspace }}/runba-market
-        env:
-          RUNBA_MARKET_ASSET_HOSTS: ${{ vars.RUNBA_MARKET_ASSET_HOSTS }}
         run: |
-          npm run verify
+          npm run check
+          npm test
           git diff --exit-code -- README.md

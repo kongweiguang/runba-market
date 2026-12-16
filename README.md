@@ -1,54 +1,77 @@
 <!-- @author kongweiguang -->
 
-# Runba 市场
+<h1 align="center">Runba Plugin Marketplace</h1>
 
-Runba 的静态签名插件市场：TOML 登记与分类、登记资产校验（本地隔离目录 / 受限远程下载）、`.runba` ZIP 与清单/目录一致性校验、确定性目录与 README 收录表生成、Ed25519 分离签名、不可变递增快照、固定入口更新与真实 HTTP 回读、损坏/断网/中断恢复。无强制账号、自建后端或订阅，客户端读取签名后的静态目录。
+<p align="center">
+  <a href="https://github.com/kongweiguang/runba">Runba</a> 官方插件市场，收录经审核的插件，通过 GitHub Releases 分发签名目录。
+</p>
 
-## 当前状态（P15）
+<p align="center">
+  <a href="#在-runba-中使用">在 Runba 中使用</a> ·
+  <a href="#已收录插件">已收录插件</a> ·
+  <a href="#提交你的插件">提交你的插件</a> ·
+  <a href="#签名与发布机制">签名与发布机制</a> ·
+  <a href="#仓库结构">仓库结构</a> ·
+  <a href="#本地开发与校验">本地开发</a>
+</p>
 
-流水线、检查/构建/发布命令和 CI/发布工作流已实现，已有回归覆盖临时密钥与 loopback 真实 HTTP。**正式私钥、正式公钥、站点发布权限和已核实的插件资产尚未提供**：仓库不预置 `keys/*.pub`、`keys/keyring.toml`、`public/catalog.json`，`plugins/` 也没有登记任何插件或假 URL。缺少生产配置时 `npm run publish` 明确拒绝，不生成占位快照；测试密钥、测试站点和保留域示例都只存在于临时隔离目录，不代表已上架。
+## 在 Runba 中使用
 
-目录与清单契约只读复用主仓 SDK（`../runba/sdk`），Ed25519 签名复用 [`scripts/signature.mjs`](scripts/signature.mjs) 与 [签名契约](docs/signature.md)，不复制 schema 或修改既有验证规则。
+在 Runba 的**插件中心**浏览插件，安装前查看发布者、版本和所需权限。官方插件和第三方插件都由各自的仓库提供 `.runba` 安装包。
 
-## 结构
+- **当前目录**　`catalog-v1` 固定提供 [catalog.json](https://github.com/kongweiguang/runba-market/releases/download/catalog-v1/catalog.json) 和分离签名 [catalog.json.minisig](https://github.com/kongweiguang/runba-market/releases/download/catalog-v1/catalog.json.minisig)。这两个链接在首次发布后生效。
+- **验签公钥**　Runba 使用内置公钥验证目录。对应的公钥文件是 [keys/v1-publisher.pub](keys/v1-publisher.pub)，Key ID 为 `FDD8E1BBC0E45D5D`。
+- **历史快照**　每次发布都在 [Releases](https://github.com/kongweiguang/runba-market/releases) 保留不可变的 `catalog-v1-<N>`，其中 `N` 是目录的 `sequence`。可按序号核对当时的目录和签名。
 
-| 路径 | 职责 |
-|---|---|
-| `plugins/*.toml` | 插件登记记录；文件名 `<插件 ID>.toml`，当前只有说明文件 |
-| `categories.toml` | 分类定义，按 ID 升序 |
-| `keys/` | 发布公钥与 `keyring.toml` 公钥环；当前无正式公钥，私钥不入库 |
-| `public/` | 正式固定入口 `catalog.json` / `catalog.json.minisig` 与不可变快照 `snapshots/<sequence>/`；当前只有说明文件 |
-| `schema/` | 指向主仓 SDK 唯一 schema 的说明，不复制结构定义 |
-| `scripts/` | 市场实现：TOML、ZIP/资产、登记、目录/README、公钥环、签名快照发布、CLI |
-| `tests/` | 签名原回归、TOML、登记/ZIP/下载、目录历史、发布恢复、仓库完整性 |
-| `.github/workflows/` | `ci.yml` 检查与测试；`publish.yml` 手动确认、环境门禁、缺配置拒绝 |
-| `_dl/`、`_site/`、`tmp/`、`.dev-data/` | 已忽略的本地隔离资产、构建预览、测试临时目录和缓存 |
-
-## 命令（Node 24，零 npm 依赖）
-
-```powershell
-npm test          # 全部测试：临时密钥、loopback HTTP、ZIP/登记/发布恢复
-npm run check     # 校验分类/登记/README/文本结尾换行；对统一配置站点只读验签并核对历史
-npm run build     # 校验全部登记资产、生成未签名预览到 _site/ 并刷新 README 收录表
-npm run verify    # check + test + build
-npm run publish   # 生产发布；缺公钥环/私钥/回读地址时明确拒绝
-```
-
-`check`、`build`、`publish` 统一读取 `RUNBA_MARKET_SITE_DIR`（空值回退 `public`）：`check`/`build` 对站点严格只读并忽略 `.tmp-*` 并行暂存；`build` 用真实路径（symlink/junction）拒绝把未签名预览写入配置站点。`publish` 在资产与历史校验通过后才修复固定入口；工作流要求同父目录双仓与固定主仓提交，详细前置见[发布、轮换与恢复](docs/release.md)。
-
-## 生成目录与 README 收录表
-
-`npm run build` 只把未签名预览写到已忽略的 `_site/catalog.json`，不会写 `public/`；正式发布由 `npm run publish` 完成签名、快照、固定入口与回读。README 下方生成区只替换标记内的内容，其他手写部分不变，`check` 会拒绝漂移的收录表。
+## 已收录插件
 
 <!-- catalog:start -->
-暂无已登记插件。
+| 插件 ID | 名称 | 发布者 | 分类 | 版本 |
+| --- | --- | --- | --- | --- |
+| `runba.calculator` | 计算稿纸 | Runba | productivity（效率） | `0.1.0` |
+| `runba.clipboard` | 剪贴板历史 | Runba | utilities（实用工具） | `0.1.0` |
+| `runba.code-helper` | 编码小助手 | Runba | developer-tools（开发工具） | `0.1.0` |
+| `runba.json-editor` | JSON 编辑器 | Runba | developer-tools（开发工具） | `0.1.0` |
+| `runba.password` | 随机密码 | Runba | security（安全隐私） | `0.1.0` |
+| `runba.qrcode` | 二维码工具 | Runba | utilities（实用工具） | `0.1.0` |
 <!-- catalog:end -->
 
-## 文档
+## 提交你的插件
 
-- [第三方登记说明](docs/registration.md)：TOML 字段、隔离资产与受限远程下载、ZIP/清单/目录一致性、审核边界与历史不可替换。
-- [发布、轮换与恢复](docs/release.md)：生产配置、快照顺序与回读、回退/损坏/断网/中断恢复、密钥轮换/撤销、下架、工作流与测试边界。
-- [签名契约](docs/signature.md)：P03 冻结的 Ed25519 字节格式、公开向量、错误码与信任规则。
-- [工作区入口](../../AGENTS.md)
-- [实施计划](../../docs/实施计划.md) · [实施进度](../../docs/实施进度.md)
-- [本仓协作约定与数据边界](AGENTS.md)
+1. **发布安装包。** 在插件源码仓库创建公开的 GitHub Release，上传 `.runba` 文件，记录下载地址、字节数和 SHA-256。可参考 [Runba 官方插件仓库](https://github.com/kongweiguang/runba-plugins)。
+2. **添加登记。** 按[登记说明](docs/registration.md)填写 `plugins/<id>.toml`，从[分类表](categories.toml)选择分类。将 `assetUrl` 和 `downloadUrl` 指向该版本的安装包，后续更新时保留旧版本。
+3. **校验并提交 PR。** 按[本地开发与校验](#本地开发与校验)配置环境。安装包可下载后，先运行 `npm run build` 校验包内清单并刷新上方收录表，再运行 `npm run check` 和 `npm test`。将登记文件和更新后的 README 一起提交，附上 Release 链接及校验结果。
+
+## 签名与发布机制
+
+维护者手动运行 [catalog-release](.github/workflows/catalog-release.yml)。工作流先验证上一版目录和签名，下载所有登记的安装包，校验大小、摘要、ZIP 结构和包内清单。已发布的版本不能被替换，撤回版本时标记 `yanked = true`。
+
+序号从 `1` 开始，每次发布加 `1`。工作流对生成的 `catalog.json` 原始字节做 Ed25519 分离签名，在本地验签后先发布并回读快照，再更新 `catalog-v1`。最后从固定公网地址重新下载两个文件，逐字节比对并用[公钥环](keys/keyring.toml)验签。
+
+详见[签名格式](docs/signature.md)和[发布、轮换与恢复](docs/release.md)。
+
+## 仓库结构
+
+| 路径 | 用途 |
+| --- | --- |
+| [plugins/](plugins/) · [categories.toml](categories.toml) | 插件登记与分类 |
+| [keys/](keys/) · [schema/](schema/) | 发布公钥、公钥环与主仓 SDK 契约入口 |
+| [scripts/](scripts/) · [tests/](tests/) | 包校验、目录生成、签名发布与回归测试 |
+| [.github/workflows/](.github/workflows/) | CI 检查、GitHub Releases 发布及自托管站点发布 |
+| [docs/](docs/) · [public/](public/) | 登记与发布文档、自托管站点目录说明 |
+
+## 本地开发与校验
+
+使用 Node.js 24。将 [runba](https://github.com/kongweiguang/runba) 和本仓库检出到同一父目录，分别命名为 `runba/`、`runba-market/`。脚本直接读取相邻主仓的 SDK，无需安装 npm 依赖或配置签名私钥。
+
+在 `runba-market/` 中运行以下 PowerShell 命令。
+
+```powershell
+npm run check    # 离线检查登记、分类、README 和本地站点
+npm test         # 离线测试：临时密钥、本地 HTTP 与模拟 Releases
+$env:RUNBA_MARKET_ASSET_HOSTS = 'github.com,objects.githubusercontent.com,release-assets.githubusercontent.com'
+npm run build    # 读取并校验全部登记安装包，生成 _site/catalog.json 并刷新收录表
+npm run verify   # 依次执行 check、test、build；需要全部登记资产可访问
+```
+
+`npm run check` 和 `npm test` 可离线运行；CI 在 PR 和 push 时只运行这两项并核对 README，不下载安装包，也不要求配置资产主机。`build` 和 `verify` 会读取每个登记版本对应的安装包，其中远程包需要能在配置的主机清单内下载。`_site/` 中的预览没有签名，不会上传到 GitHub。

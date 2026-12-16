@@ -183,9 +183,9 @@ export function runbaEntriesForManifest(manifest, { extraFiles = {}, mutateManif
   return [...files.entries()].map(([name, data]) => ({ name, data }));
 }
 
-/** 生成可直接登记的标准测试包与摘要元数据。 */
+/** 历史用例可固定包内版本，其他测试继续使用插件仓实际清单，避免两类样本相互影响。 */
 export function makeSampleRunba(sampleName, options = {}) {
-  const manifest = readContractManifest(sampleName);
+  const manifest = options.manifest ?? readContractManifest(sampleName);
   const entries = options.entries ?? runbaEntriesForManifest(manifest, options);
   const bytes = options.bytes ?? buildZip(entries);
   const sha256 = createHash('sha256').update(bytes).digest('hex');

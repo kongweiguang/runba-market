@@ -1,0 +1,19 @@
+# @author kongweiguang
+schemaVersion = 1
+id = "runba.code-helper"
+name = "编码小助手"
+summary = "Base64、URL、Unicode、Hex、哈希、时间戳与进制转换，支持即时结果和批量界面。"
+localized = [{ locale = "en", name = "Code Helper", summary = "Convert Base64, URLs, Unicode, hex, hashes, timestamps, and number bases with instant results and a batch view." }, { locale = "zh-CN", name = "编码小助手", summary = "Base64、URL、Unicode、Hex、哈希、时间戳与进制转换，支持即时结果和批量界面。" }]
+publisher = { id = "runba", name = "Runba" }
+categories = ["developer-tools"]
+repository = "https://github.com/kongweiguang/runba-plugins"
+docs = "https://github.com/kongweiguang/runba-plugins/tree/v0.1.0/plugins/code-helper"
+icon = "https://raw.githubusercontent.com/kongweiguang/runba-plugins/v0.1.0/plugins/code-helper/icon.png"
+
+[[versions]]
+version = "0.1.0"
+publishedAt = "2026-12-16T15:00:00Z"
+downloadUrl = "https://github.com/kongweiguang/runba-plugins/releases/download/v0.1.0/runba.code-helper-0.1.0.runba"
+assetUrl = "https://github.com/kongweiguang/runba-plugins/releases/download/v0.1.0/runba.code-helper-0.1.0.runba"
+size = 148900
+sha256 = "ed5bebf8ef13e62fe9ab9ee0d5be478521dfadab667c4000952f8acbc945b5f5"

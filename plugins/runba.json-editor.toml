@@ -1,0 +1,19 @@
+# @author kongweiguang
+schemaVersion = 1
+id = "runba.json-editor"
+name = "JSON 编辑器"
+summary = "格式化、压缩、校验和树形查看 JSON，支持文件导入导出。"
+localized = [{ locale = "en", name = "JSON Editor", summary = "Format, minify, validate, and inspect JSON as a tree, with file import and export." }, { locale = "zh-CN", name = "JSON 编辑器", summary = "格式化、压缩、校验和树形查看 JSON，支持文件导入导出。" }]
+publisher = { id = "runba", name = "Runba" }
+categories = ["developer-tools"]
+repository = "https://github.com/kongweiguang/runba-plugins"
+docs = "https://github.com/kongweiguang/runba-plugins/tree/v0.1.0/plugins/json-editor"
+icon = "https://raw.githubusercontent.com/kongweiguang/runba-plugins/v0.1.0/plugins/json-editor/icon.png"
+
+[[versions]]
+version = "0.1.0"
+publishedAt = "2026-12-16T15:00:00Z"
+downloadUrl = "https://github.com/kongweiguang/runba-plugins/releases/download/v0.1.0/runba.json-editor-0.1.0.runba"
+assetUrl = "https://github.com/kongweiguang/runba-plugins/releases/download/v0.1.0/runba.json-editor-0.1.0.runba"
+size = 73968
+sha256 = "7ac30602736dd0f8d0018c51d409c036611963f9a4dead5bc158a1717c5a4fd1"

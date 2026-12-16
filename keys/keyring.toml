@@ -1,0 +1,7 @@
+# @author kongweiguang
+schemaVersion = 1
+
+[[keys]]
+publicKeyFile = "v1-publisher.pub"
+status = "active"
+keyId = "FDD8E1BBC0E45D5D"

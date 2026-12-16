@@ -9,6 +9,7 @@ import { assertReadmeUpToDate, updateReadme } from '../scripts/catalog.mjs';
 import { loadKeyring, loadSigningKey } from '../scripts/keys.mjs';
 import { publishRelease } from '../scripts/publish.mjs';
 import { loadRegistry } from '../scripts/registry.mjs';
+import { parseToml } from '../scripts/toml.mjs';
 import { formatKeyId, parsePublicKey } from '../scripts/signature.mjs';
 import { FIXED_CATALOG, FIXED_SIGNATURE, SNAPSHOT_ROOT, inspectSite } from '../scripts/site.mjs';
 import {
@@ -18,6 +19,7 @@ import {
   makeSampleRunba,
   privateKeyPem,
   readContractManifest,
+  sha256,
   stageLocalAsset,
   startStaticSiteServer,
   testKeyPair,
@@ -28,6 +30,76 @@ import {
 const SKIP_DIRS = new Set(['.git', 'node_modules', '_site', '_dl', 'tmp', '.dev-data']);
 const TEXT_EXTENSIONS = new Set(['.md', '.mjs', '.toml', '.yml', '.yaml', '.json']);
 const TEST_VECTOR_KEY_ID = '4C476354A75A4756';
+const OFFICIAL_REPOSITORY = 'https://github.com/kongweiguang/runba-plugins';
+const OFFICIAL_RELEASE = OFFICIAL_REPOSITORY + '/releases/download/v0.1.0';
+const OFFICIAL_PLUGINS = [
+  {
+    id: 'runba.calculator',
+    dir: 'calculator',
+    name: '计算稿纸',
+    summary: '四则运算、括号、百分比与常用函数，支持即时结果和计算稿纸界面。',
+    enName: 'Calculator Notepad',
+    enSummary: 'Evaluate arithmetic, parentheses, percentages, and common functions with instant results and a calculation scratchpad.',
+    categories: ['productivity'],
+    size: 115796,
+    sha256: '41076dc4d70a8762750a0b74b7be9b4e5e155a3f4349bc1db634b422cd32c96e',
+  },
+  {
+    id: 'runba.clipboard',
+    dir: 'clipboard',
+    name: '剪贴板历史',
+    summary: '通过宿主受控服务搜索、收藏和复用剪贴板历史，默认关闭并需单独授权。',
+    enName: 'Clipboard History',
+    enSummary: 'Search, pin, and reuse clipboard history through the host controlled service. Disabled by default and requires separate permission.',
+    categories: ['utilities'],
+    size: 71426,
+    sha256: 'e0e8badb6562e8e3fa5fd626e848a46869a783541e8e397e8c42d4cc2e9e40c6',
+  },
+  {
+    id: 'runba.code-helper',
+    dir: 'code-helper',
+    name: '编码小助手',
+    summary: 'Base64、URL、Unicode、Hex、哈希、时间戳与进制转换，支持即时结果和批量界面。',
+    enName: 'Code Helper',
+    enSummary: 'Convert Base64, URLs, Unicode, hex, hashes, timestamps, and number bases with instant results and a batch view.',
+    categories: ['developer-tools'],
+    size: 148900,
+    sha256: 'ed5bebf8ef13e62fe9ab9ee0d5be478521dfadab667c4000952f8acbc945b5f5',
+  },
+  {
+    id: 'runba.json-editor',
+    dir: 'json-editor',
+    name: 'JSON 编辑器',
+    summary: '格式化、压缩、校验和树形查看 JSON，支持文件导入导出。',
+    enName: 'JSON Editor',
+    enSummary: 'Format, minify, validate, and inspect JSON as a tree, with file import and export.',
+    categories: ['developer-tools'],
+    size: 73968,
+    sha256: '7ac30602736dd0f8d0018c51d409c036611963f9a4dead5bc158a1717c5a4fd1',
+  },
+  {
+    id: 'runba.password',
+    dir: 'password',
+    name: '随机密码',
+    summary: '按长度和字符集生成随机密码，默认不保存，仅由用户主动触发。',
+    enName: 'Random Password',
+    enSummary: 'Generate random passwords by length and character set. Nothing is saved by default, and generation only runs when you request it.',
+    categories: ['security'],
+    size: 59450,
+    sha256: '51c79e6ae039a363346bbcac12173a4cac0cd3be2458881a0b4d1a55c829364b',
+  },
+  {
+    id: 'runba.qrcode',
+    dir: 'qrcode',
+    name: '二维码工具',
+    summary: '从文本或网址生成二维码，识别剪贴板、文件或拖入的图片。',
+    enName: 'QR Code Tool',
+    enSummary: 'Generate QR codes from text or URLs, and decode images from the clipboard, files, or drag and drop.',
+    categories: ['utilities'],
+    size: 104784,
+    sha256: '69874f11d58ad80246263708117bc4c0fdf81812bfa904681f5a6e2654b7c14a',
+  },
+];
 
 function listRepoFiles(root = MARKET_ROOT) {
   const files = [];
@@ -63,7 +135,7 @@ function guardAuthoredText(files, root) {
   }
 }
 
-/** 公钥目录守卫：允许正式公钥环，但拒绝私钥材料、非法/零公钥与公开测试向量公钥。 */
+/** 公钥目录只允许已登记的公钥，连说明文件也不能夹带私钥。 */
 function guardKeys(root) {
   const keysDir = join(root, 'keys');
   assert.ok(existsSync(keysDir), '缺少 keys/');
@@ -71,9 +143,8 @@ function guardKeys(root) {
   let publicFileCount = 0;
   for (const entry of entries) {
     assert.ok(entry.isFile(), `keys/ 不应包含目录 ${entry.name}`);
-    if (entry.name === 'README.md') continue;
     assert.ok(
-      entry.name === 'keyring.toml' || entry.name.endsWith('.pub'),
+      entry.name === 'README.md' || entry.name === 'keyring.toml' || entry.name.endsWith('.pub'),
       `keys/ 含未知文件 ${entry.name}`,
     );
     const text = readFileSync(join(keysDir, entry.name), 'utf8');
@@ -85,12 +156,9 @@ function guardKeys(root) {
       assert.ok(parsed.publicKey.some((byte) => byte !== 0), '公钥不得为全零占位值');
     }
   }
-  const keyringPath = join(keysDir, 'keyring.toml');
-  if (existsSync(keyringPath)) {
-    loadKeyring(root, { required: true });
-  } else {
-    assert.equal(publicFileCount, 0, '存在 .pub 但没有 keys/keyring.toml 注册公钥环');
-  }
+  const keyring = loadKeyring(root, { required: true });
+  assert.equal(keyring.files.size, publicFileCount, '每个 .pub 都必须在公钥环单独登记');
+  assert.ok(keyring.ring.entries.some((entry) => entry.status === 'active'), '缺少 active 发布公钥');
 }
 
 function assertNonPlaceholderHost(url, label) {
@@ -150,14 +218,64 @@ function guardPublicSite(root) {
   keyring.ring.assertUsable(inspected.fixed.entry, inspected.fixed.sequence);
 }
 
+/** 检查整个可入库工作区，拒绝误放在 keys/ 以外的 PEM。错误中只提供路径。 */
 function guardRepository(root = MARKET_ROOT) {
   const files = listRepoFiles(root);
+  for (const path of files) {
+    const hasPrivateKey = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/u.test(readFileSync(path, 'utf8'));
+    assert.ok(!hasPrivateKey, `${relative(root, path)} 含私钥材料`);
+  }
   guardAuthoredText(files, root);
   guardKeys(root);
   guardPlugins(root);
   guardPublicSite(root);
   return files;
 }
+
+// 独立固定公钥原始字节的指纹，防止公钥文件和登记同时被误换。
+/** 固定六款官方登记的事实来源，防止登记漏项、占位信息或发布地址漂移。 */
+test('六款官方 0.1.0 插件登记完整，分类有序、中英双语且 README 与生成器一致', () => {
+  const registry = loadRegistry(MARKET_ROOT);
+  const files = readdirSync(join(MARKET_ROOT, 'plugins')).filter((name) => name.endsWith('.toml')).sort();
+  assert.deepEqual(registry.plugins.map((plugin) => plugin.id), OFFICIAL_PLUGINS.map((plugin) => plugin.id));
+  assert.deepEqual(files, OFFICIAL_PLUGINS.map((plugin) => plugin.id + '.toml').sort());
+  assertReadmeUpToDate(MARKET_ROOT, registry);
+  for (const expected of OFFICIAL_PLUGINS) {
+    const plugin = registry.plugins.find((item) => item.id === expected.id);
+    const raw = parseToml(readFileSync(join(MARKET_ROOT, 'plugins', expected.id + '.toml'), 'utf8'), { source: 'plugins/' + expected.id + '.toml' });
+    assert.deepEqual(raw.categories, [...expected.categories].sort(), expected.id + ' 的分类未按 ID 升序');
+    assert.equal(plugin.schemaVersion, 1);
+    assert.equal(plugin.name, expected.name);
+    assert.equal(plugin.summary, expected.summary);
+    assert.deepEqual(plugin.publisher, { id: 'runba', name: 'Runba' });
+    assert.deepEqual(plugin.categories, expected.categories);
+    assert.equal(plugin.repository, OFFICIAL_REPOSITORY);
+    assert.equal(plugin.docs, OFFICIAL_REPOSITORY + '/tree/v0.1.0/plugins/' + expected.dir);
+    assert.equal(plugin.icon, 'https://raw.githubusercontent.com/kongweiguang/runba-plugins/v0.1.0/plugins/' + expected.dir + '/icon.png');
+    assert.deepEqual(plugin.localized, [
+      { locale: 'en', name: expected.enName, summary: expected.enSummary },
+      { locale: 'zh-CN', name: expected.name, summary: expected.summary },
+    ]);
+    const assetUrl = OFFICIAL_RELEASE + '/' + expected.id + '-0.1.0.runba';
+    assert.deepEqual(plugin.versions, [{
+      version: '0.1.0',
+      publishedAt: '2026-12-16T15:00:00Z',
+      downloadUrl: assetUrl,
+      size: expected.size,
+      sha256: expected.sha256,
+      assetUrl,
+      yanked: false,
+    }]);
+  }
+});
+test('v1 发布公钥的状态、Key ID 和 SHA-256 与核定值一致', () => {
+  const { ring, files } = loadKeyring(MARKET_ROOT, { required: true });
+  const id = 'FDD8E1BBC0E45D5D';
+  assert.equal(files.get(id), 'v1-publisher.pub');
+  const entry = ring.entries.find((item) => item.keyIdHex === id);
+  assert.equal(entry.status, 'active');
+  assert.equal(sha256(entry.publicKey), '5d5de4c0bbe1d8fd3dc1644355abe1c573d7f83cb89faa41a67f8e91d1c91499');
+});
 
 test('仓库文本文件结尾换行、作者头与生产数据守卫', () => {
   const files = guardRepository();
@@ -176,10 +294,11 @@ test('仓库文本文件结尾换行、作者头与生产数据守卫', () => {
   assert.ok(gitattributes.includes('*.runba binary'));
 });
 
+// 用与登记匹配的固定版本验证生产守卫，避免插件仓版本变化干扰负例。
 test('生产数据守卫允许有效正式登记/公钥/签名快照并拒绝私钥/占位/假快照', async (t) => {
   const root = createWorkspace(t);
   const sample = makeSampleRunba('json-editor', {
-    manifest: { ...readContractManifest('json-editor'), id: 'runba.json-editor' },
+    manifest: { ...readContractManifest('json-editor'), version: '1.0.0' },
   });
   stageLocalAsset(root, 'json-editor-1.0.0.runba', sample.bytes);
   const pluginFile = writeRegistration(root, {
@@ -266,12 +385,17 @@ test('工作流：同一父目录双仓、固定主仓 ref、正确工作目录�
     '${{ vars.RUNBA_MAIN_REF }}',
     "RUNBA_MAIN_REF -notmatch '^[0-9a-f]{40}$'",
     '${{ github.workspace }}/runba-market',
-    'npm run verify',
+    'npm run check',
+    'npm test',
+    'git diff --exit-code -- README.md',
     'persist-credentials: false',
   ]) {
     assert.ok(ci.includes(expected), `ci.yml 缺少 ${expected}`);
   }
-  assert.ok(!ci.includes('RUNBA_MARKET_PRIVATE_KEY_PEM'));
+  // CI 仅做离线登记校验与测试；构建要下载远程包，由正式发布工作流在受控配置下执行。
+  for (const forbidden of ['npm run verify', 'npm run build', 'RUNBA_MARKET_ASSET_HOSTS', 'RUNBA_MARKET_PRIVATE_KEY_PEM', 'gh release']) {
+    assert.ok(!ci.includes(forbidden), `ci.yml 不得包含 ${forbidden}`);
+  }
   assert.ok(!/ref:\s*(main|master|HEAD)\s*$/mu.test(ci));
 
   const publish = readFileSync(join(MARKET_ROOT, '.github', 'workflows', 'publish.yml'), 'utf8');
@@ -301,6 +425,7 @@ test('工作流：同一父目录双仓、固定主仓 ref、正确工作目录�
   assert.equal((publish.match(/secrets\.RUNBA_MARKET_PRIVATE_KEY_PEM/gu) ?? []).length, 1);
 });
 
+// 从磁盘独立计数，登记新增后仍能发现 CLI 漏读插件。
 test('仓库静态检查命令可运行并通过', () => {
   const result = spawnSync(
     process.execPath,
@@ -308,5 +433,5 @@ test('仓库静态检查命令可运行并通过', () => {
     { cwd: MARKET_ROOT, encoding: 'utf8' },
   );
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /check ok: categories=4 plugins=0 snapshots=0/);
+  assert.equal(result.stdout.trim(), 'check ok: categories=4 plugins=6 snapshots=0');
 });

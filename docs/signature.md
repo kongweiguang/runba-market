@@ -2,7 +2,7 @@
 
 # 市场目录签名契约（P03m/P03n）
 
-2026-12-14 · [市场仓入口](../AGENTS.md) · [实施计划](../../../docs/实施计划.md) 第六节 · [实施进度](../../../docs/实施进度.md)
+2026-12-14 · [市场仓入口](../README.md) · [发布与恢复](release.md) · [Runba 主仓](https://github.com/kongweiguang/runba)
 
 本文冻结 P03 阶段市场目录的签名字节契约，供 P15（发布侧）与 P16（宿主/Rust 侧）直接复用。实现见 [`scripts/signature.mjs`](../scripts/signature.mjs)，回归用例见 [`tests/signature.test.mjs`](../tests/signature.test.mjs)。本文件只定义签名，不定义目录 schema，也不包含发布流水线、快照目录、回读和私钥管理。
 
@@ -329,7 +329,7 @@ tampered_ok=false err=The signature verification failed
 - 密钥轮换与撤销的**分发**（内置到哪个宿主版本、何时切换）属于 P16/P24；本文只冻结数据模型与判定规则。
 - 未实测官方 minisign/rsign CLI；Rust 互操作只用 `minisign-verify` 验证。
 - 只在 Windows 11 + Node v24.18.0 运行；Node 的 Ed25519 基于 OpenSSL，未在其他平台复测。
-- 目录 schema 仍以主仓 [`sdk/schema/v1/runba.schema.json`](../../runba/sdk/schema/v1/runba.schema.json) 为唯一来源；本模块只读取 `sequence`，不复制结构定义。
+- 目录 schema 仍以[主仓](https://github.com/kongweiguang/runba) 的 `sdk/schema/v1/runba.schema.json` 为唯一来源。本模块只读取 `sequence`，不复制结构定义。
 
 ## 13. 实测记录（2026-12-14）
 

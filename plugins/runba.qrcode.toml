@@ -1,0 +1,19 @@
+# @author kongweiguang
+schemaVersion = 1
+id = "runba.qrcode"
+name = "二维码工具"
+summary = "从文本或网址生成二维码，识别剪贴板、文件或拖入的图片。"
+localized = [{ locale = "en", name = "QR Code Tool", summary = "Generate QR codes from text or URLs, and decode images from the clipboard, files, or drag and drop." }, { locale = "zh-CN", name = "二维码工具", summary = "从文本或网址生成二维码，识别剪贴板、文件或拖入的图片。" }]
+publisher = { id = "runba", name = "Runba" }
+categories = ["utilities"]
+repository = "https://github.com/kongweiguang/runba-plugins"
+docs = "https://github.com/kongweiguang/runba-plugins/tree/v0.1.0/plugins/qrcode"
+icon = "https://raw.githubusercontent.com/kongweiguang/runba-plugins/v0.1.0/plugins/qrcode/icon.png"
+
+[[versions]]
+version = "0.1.0"
+publishedAt = "2026-12-16T15:00:00Z"
+downloadUrl = "https://github.com/kongweiguang/runba-plugins/releases/download/v0.1.0/runba.qrcode-0.1.0.runba"
+assetUrl = "https://github.com/kongweiguang/runba-plugins/releases/download/v0.1.0/runba.qrcode-0.1.0.runba"
+size = 104784
+sha256 = "69874f11d58ad80246263708117bc4c0fdf81812bfa904681f5a6e2654b7c14a"

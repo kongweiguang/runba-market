@@ -1,4 +1,6 @@
 # @author kongweiguang
+# 收录表按 LF 逐字比较，确保 Windows 新检出时 check 不会误报漂移。
+/README.md text eol=lf
 # 目录与签名按原始字节签名，禁止 Git 换行转换。
 public/catalog.json -text
 public/catalog.json.minisig -text

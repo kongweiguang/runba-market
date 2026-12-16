@@ -2,19 +2,43 @@
 
 # 发布、轮换与恢复
 
-本文说明正式发布顺序、生产配置拒绝边界、回退/损坏/断网/中断恢复，以及密钥轮换、撤销和版本下架流程。正式私钥、正式公钥与站点发布权限当前均未提供，生产路径没有默认密钥、没有示例公钥、没有自动降级到测试模式。
+[GitHub Releases](https://github.com/kongweiguang/runba-market/releases) 分发 Runba 官方目录。自托管静态站点使用独立的发布命令和持久目录，两种方式各自维护历史。公钥环与[签名字节契约](signature.md)共用。
 
-## 1. 生产配置（缺一即拒绝）
+## GitHub Releases 发布
+
+在本仓库的 Actions 里选择 [catalog-release](../.github/workflows/catalog-release.yml)，点击 **Run workflow**。确认使用已审核的市场仓版本，`runba_ref` 默认取 [runba](https://github.com/kongweiguang/runba) 的 `main`，也可以指定受信任的标签、分支或提交 SHA。发布时将 `confirm` 从 `no` 改为 `publish`。
+
+- 使用 GitHub 托管的 `ubuntu-latest`、Node.js 24 和预装的 GitHub CLI。主仓需允许工作流读取，市场仓及安装包 Release 需支持匿名 HTTPS 下载。
+- 签名步骤从本仓库的 Actions Secret `RUNBA_MARKET_PRIVATE_KEY_PEM` 读取完整的 Ed25519 PKCS#8 PEM。私钥只在内存中使用，必须匹配 [keys/keyring.toml](../keys/keyring.toml) 中的 `active` 公钥。不要在工作流输入、文件或日志中填写私钥。
+- `GH_TOKEN` 来自自动提供的 `github.token`，工作流需要 `contents: write` 以及创建标签和 Release 的权限。快照只创建一次，固定 Release 必须允许更新资产。若仓库全局启用了 Release 不可变设置，`catalog-v1` 会被锁定，无法使用 `--clobber` 更新。
+- 工作流内置远程资产主机清单。使用 [登记说明](registration.md) 中的 `assetUrl` 指向公开的 GitHub Release 包。此工作流无需自托管站点变量。
+
+### 发布顺序
+
+1. 两仓并排检出，执行 `npm run verify` 并检查收录表。随后 [prepare](../scripts/publish-github-release.mjs) 分页查询 Release，将固定入口的两个文件下载到 runner 的临时目录。验签后检查历史序号是否连续，并与对应快照逐字节比较。查询失败、草稿冲突、文件缺失或验签失败都会中止发布。
+2. 首次发布从序号 `1` 开始。以后每次发布取已验签序号加一，即使插件列表没有变化。生成器会对照历史重新校验全部登记、包摘要和清单，再生成确定的 JSON 字节。
+3. `sign` 步骤先比对准备步骤输出的 SHA-256，再生成分离签名并在本地验签。上传步骤再次核对签名与序号，先创建 `catalog-v1-<N>`，从公网回读验证后才创建或更新 `catalog-v1`。仅更新已存在的固定入口时使用 `gh release upload --clobber`。
+4. 最终从固定地址匿名下载 [catalog.json](https://github.com/kongweiguang/runba-market/releases/download/catalog-v1/catalog.json) 和 [catalog.json.minisig](https://github.com/kongweiguang/runba-market/releases/download/catalog-v1/catalog.json.minisig)。两个文件都与上传原件逐字节一致，且公钥环验签、目录结构与序号检查通过后，工作流才报告成功。
+
+### GitHub 发布中断
+
+并发组串行执行发布。GitHub 无法原子替换两个资产，更新前工作流会再下载固定入口核对基线。发布时请避免手工并发改动。公网回读遇到 404、旧缓存或断网时只重试下载，重试耗尽后任务失败，已发布的快照保留。
+
+若快照已发布而固定入口仍是上一版，使用相同提交、SDK 和密钥重跑，只有新生成的目录和签名都与待恢复快照完全相同才能复用。若固定入口缺少一个文件、出现同序号冲突或残留草稿，先核实最后可信快照和发布记录，恢复成对的固定资产后再继续。不要删除或覆盖历史快照。若固定入口已经更新，仅最终回读失败，先独立核对公网文件，重新派发会生成下一序号。
+
+## 1. 自托管静态站点配置
+
+以下第 1 至 4 节适用于 [publish.yml](../.github/workflows/publish.yml) 和 `npm run publish`。
 
 | 项 | 来源 | 说明 |
 |---|---|---|
-| 发布公钥环 | `keys/keyring.toml` + `keys/*.pub` | 仓库只存公钥；当前仓库只有 `keys/README.md`，因此 `publish` 报 `KEYRING_REQUIRED`。格式与轮换/撤销写法见 `keys/README.md`。 |
+| 发布公钥环 | `keys/keyring.toml` + `keys/*.pub` | 只保存发布公钥。公钥标识、指纹与状态说明见 [keys/README.md](../keys/README.md)。 |
 | 正式私钥 | 环境变量 `RUNBA_MARKET_PRIVATE_KEY_PEM` | Ed25519 PKCS#8 PEM；只从环境变量读取，缺失报 `PRIVATE_KEY_REQUIRED`，解析失败报 `PRIVATE_KEY_INVALID`，不在日志或错误中输出密钥内容。不读取默认路径或用户目录真实密钥。 |
 | 回读地址 | `RUNBA_MARKET_READBACK_URL` | 正式站点基础 HTTPS URL；缺失报 `PUBLISH_CONFIG_REQUIRED`，非公网 HTTPS/带凭据/带查询串报 `PUBLISH_CONFIG_INVALID`。生产策略拒绝 `http://127.0.0.1` 等 loopback 地址。 |
 | 站点目录 | `RUNBA_MARKET_SITE_DIR`，默认 `public` | `check`、`build`、`publish` 统一使用同一解析结果；可为绝对挂载路径。正式发布需与回读地址指向的持久站点同步。 |
 | 本地资产根 | `RUNBA_MARKET_ASSET_DIR`，默认 `_dl` | 已忽略的隔离目录，`assetPath` 只能在其中。 |
 | 远程资产主机清单 | `RUNBA_MARKET_ASSET_HOSTS` | 逗号分隔的精确主机名；存在 `assetUrl` 登记时必填，否则报 `ASSET_POLICY_REQUIRED`。 |
-| 主仓仓库变量（工作流） | `RUNBA_MAIN_REPOSITORY` | 与市场仓同父目录检出为 `runba` 的真实主仓（如 `owner/runba`）；CI 与发布工作流均必须配置。 |
+| 主仓仓库变量（CI 和自托管工作流） | `RUNBA_MAIN_REPOSITORY` | 配置为 `kongweiguang/runba`，与市场仓同父目录检出。 |
 | 主仓固定 ref（工作流） | `RUNBA_MAIN_REF` | 必须为 40 位小写十六进制提交 SHA，固定到已验证的 P03 v1 等版本（例如 `e6e2fe8368ba58f057e26506ebcc48789c0b5ccb`），拒绝 `main`/`master` 等浮动引用。 |
 | 发布环境与 runner（工作流） | `market-production` + 专用持久 runner | 发布只允许手动确认，在带 `[self-hosted, windows, runba-market-publish]` 标签的 runner 上运行；站点挂载目录必须绝对路径、位于工作区之外并含 `.runba-market-mount` 标记文件，杜绝空 hosted runner 丢失历史。 |
 
@@ -22,9 +46,9 @@
 
 ### 工作流配置前置
 
-- 两个工作流都把市场仓检出到 `runba-market/`、把配置的主仓检出到同一父目录下的 `runba/`，并在 `runba-market` 目录执行测试/构建/发布；脚本通过 `../runba/sdk` 只读消费主仓契约。主仓若为私有仓库，需给工作流只读访问权限。
+- `ci.yml` 和 `publish.yml` 都把市场仓检出到 `runba-market/`，把主仓检出到同一父目录下的 `runba/`，工作目录为 `runba-market/`。脚本在本地双仓布局中通过 `../runba/sdk` 只读访问契约。主仓若为私有仓库，需给工作流只读访问权限。
 - `RUNBA_MAIN_REPOSITORY` 可配置真实主仓；`RUNBA_MAIN_REF` 必须是已验收的固定提交 SHA，工作流开头校验 `^[0-9a-f]{40}$` 并核对检出的 `HEAD`，不允许分支浮动。
-- CI 在 hosted `windows-latest` 上只跑 `check/test/build`（`npm run verify`）且不注入任何生产密钥；如需在 CI 校验远程登记资产，配置 `RUNBA_MARKET_ASSET_HOSTS`，本地资产需由前置步骤放入 `RUNBA_MARKET_ASSET_DIR`。
+- CI 在 `windows-latest` 上运行可离线的 `npm run check` 和 `npm test`，检查 README 无漂移，不下载登记资产，不读取 `RUNBA_MARKET_ASSET_HOSTS`，也不注入生产密钥。`npm run build` 与 `npm run verify` 会读取登记资产，由可访问安装包的环境和正式发布工作流执行。自托管发布工作流通过仓库变量 `RUNBA_MARKET_ASSET_HOSTS` 配置允许清单；GitHub Releases 工作流已内置清单。
 - 发布任务必须绑定受保护的 `market-production` environment，在有持久站点挂载的专用 self-hosted runner 上运行；`RUNBA_MARKET_SITE_DIR` 为真实挂载目录（绝对路径、在工作区之外、含 `.runba-market-mount`），且由同一持久存储对外提供 `RUNBA_MARKET_READBACK_URL`。站点同步由该挂载/持久存储负责；不提供临时 hosted runner 落盘或未配置的同步脚本。
 - 发布工作流先在不含密钥的步骤完成双仓检出与 `npm run verify`，最后一步才注入 `RUNBA_MARKET_PRIVATE_KEY_PEM` 并只调用本仓发布脚本，随后不再执行第三方 action；避免密钥进入 `npm test`、检出或其他不可信步骤。
 
@@ -95,12 +119,12 @@ public/snapshots/<sequence>/catalog.json.minisig
 
 1. 在受保护环境生成新 Ed25519 密钥；只把新公钥写入 `keys/<name>.pub`，在 `keys/keyring.toml` 增加 `active` 条目（过渡期可保留旧 `active`，或把旧键设为 `retired` 并明确 `acceptedUpToSequence` 为上界）。
 2. 同步更新宿主内置信任密钥环属于 P16/P24 发布流程（本仓不修改宿主）；客户端只信任内置/独立分发的公钥环，不信任目录自带公钥。
-3. 在发布环境更新 `RUNBA_MARKET_PRIVATE_KEY_PEM` 为新私钥，执行 `npm run publish`；即使目录内容未变也会用新键发新序号快照。
+3. 在发布环境更新 `RUNBA_MARKET_PRIVATE_KEY_PEM` 为新私钥，同步更新公钥指纹测试与文档。通过对应的发布工作流生成递增序号的新快照。
 4. 确认客户端覆盖后，将旧键改为 `retired` 并设置 `acceptedUpToSequence`（旧键最后签发序号），停止用旧键签名；旧键只能验证不超过上界的历史快照，签新序号会报 `KEY_NOT_ACTIVE` / `RETIRED_KEY`。
 
 ### 撤销
 
-- 私钥泄露或疑似泄露时，将对应公钥条目的 `status` 改为 `revoked`。客户端验签规则会拒绝任何由撤销键签发的快照（即使签名有效，`REVOKED_KEY`）；发布端也拒绝再用该键签名。
+- 私钥泄露或疑似泄露时，将对应公钥条目的 `status` 改为 `revoked`。客户端验签规则会拒绝任何由撤销键签发的快照（即使签名有效，`REVOKED_KEY`）；发布端也拒绝再用该键签名。 GitHub 发布会拒绝信任撤销键签署的固定入口。此时应先独立审核历史，使用可信新键恢复基线，避免直接信任可疑目录。
 - 撤销只能随宿主可信密钥环或独立撤销分发生效，离线客户端不会拉取不受信任的目录撤销清单；未泄露的旧快照可用新 active 键发新序号继续前进。
 - 本仓仅维护发布公钥环与发布侧拒绝逻辑，正式撤销分发/宿主更新不在本任务范围。
 
@@ -112,8 +136,7 @@ public/snapshots/<sequence>/catalog.json.minisig
 
 ## 6. 工作流与测试边界
 
-- `.github/workflows/ci.yml`：push / pull_request 触发，先校验并检出同父目录 `runba-market` 与固定提交的 `runba`，在 `runba-market` 下运行 `npm run verify` 并核对 README 无漂移；不需要任何生产密钥。
-- `.github/workflows/publish.yml`：仅 `workflow_dispatch` 手动触发（输入 `publish` 确认），绑定 `market-production` 环境，运行在带持久站点挂载的专用 `[self-hosted, windows, runba-market-publish]` runner 上；先校验前置配置/挂载标记，再在不含密钥的步骤完成双仓检出与 `npm run verify`，最后一步才注入 `RUNBA_MARKET_PRIVATE_KEY_PEM` 执行 `publish`。缺少主仓固定 ref、挂载、密钥或回读地址时明确拒绝；没有空 hosted runner 落盘路径，也不包含未配置的外部同步动作。**本仓没有实际执行过任何外发发布，真实远程与托管同步不在本任务范围。**
-- 自动化测试只使用临时 Ed25519 密钥（固定测试种子/临时 `.pub`）和 `127.0.0.1` loopback 真实 HTTP 服务；登记/目录 URL 使用保留测试域（`.invalid`）或 loopback 源地址，只存在于已忽略临时工作区并在测试结束清理，不能当作生产配置或已上架证据。
-- 干净双仓检出模拟：只把市场仓与固定主仓提交放到同一临时父目录的 `runba-market/`、`runba/` 下（不创建 `runba-plugins/`），运行 `npm run verify` 与负例；测试在缺少插件仓样本时回退到最小合法 v1 清单，不复制 schema。
-- 未验证范围：正式密钥与真实公钥环未提供、生产站点与部署权限未配置、真实插件 `.runba` 资产尚未由 P18/P19/P20 构建、宿主侧内置公钥与界面集成归 P16/P24、macOS/Linux 与真实外部托管未实测。
+- [ci.yml](../.github/workflows/ci.yml) 在 push 或 pull request 时离线运行 `npm run check`、`npm test` 并核对 README，不构建或下载安装包。它与自托管工作流使用固定主仓提交。
+- [catalog-release.yml](../.github/workflows/catalog-release.yml) 手动发布到 GitHub Releases。[github-release.test.mjs](../tests/github-release.test.mjs) 使用临时密钥、模拟的 GitHub CLI 与 HTTPS 响应验证上传和回读，不会操作真实 Release。
+- [publish.yml](../.github/workflows/publish.yml) 手动发布到持久站点。测试使用临时密钥和 `127.0.0.1` loopback HTTP 服务。
+- 测试优先使用本地相邻插件仓的只读样本。仅检出市场仓与主仓时使用最小合法 v1 清单。测试通过无法证明正式 Secret、远端权限和公网发布可用，正式发布以工作流实际回读结果为准。

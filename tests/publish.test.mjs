@@ -49,9 +49,10 @@ function envFor(pair) {
   return { RUNBA_MARKET_PRIVATE_KEY_PEM: privateKeyPem(pair) };
 }
 
+/** 与下方固定的历史登记匹配，保留真实清单的其他字段供 SDK 校验。 */
 async function setupPublish(t, { siteDir: configuredSiteDir } = {}) {
   const root = createWorkspace(t);
-  const sample = makeSampleRunba('json-editor');
+  const sample = makeSampleRunba('json-editor', { manifest: { ...readContractManifest('json-editor'), version: '1.0.0' } });
   const assetPath = 'json-editor-1.0.0.runba';
   stageLocalAsset(root, assetPath, sample.bytes);
   const pluginFile = writeRegistration(root, {
@@ -440,6 +441,7 @@ test('密钥轮换与撤销：旧键只能验证上界历史，新快照必须�
   );
 });
 
+// 正式仓已配置公钥环，用空工作区保留 CLI 的缺公钥负例，避免把缺私钥误判为缺公钥。
 test('生产入口缺少密钥/公钥/回读配置时明确拒绝，且不接受 loopback 或假地址', async (t) => {
   const root = createWorkspace(t);
   const sample = makeSampleRunba('json-editor');
@@ -508,9 +510,14 @@ test('生产入口缺少密钥/公钥/回读配置时明确拒绝，且不接受
 
   const cli = join(MARKET_ROOT, 'scripts', 'runba-market.mjs');
   const env = { ...process.env, RUNBA_MARKET_PRIVATE_KEY_PEM: '', RUNBA_MARKET_READBACK_URL: '' };
+  const emptyRoot = createWorkspace(t);
+  const missingRing = spawnSync(process.execPath, [cli, 'publish', '--root', emptyRoot], { env, encoding: 'utf8' });
+  assert.notEqual(missingRing.status, 0);
+  assert.match(missingRing.stderr, /\[KEYRING_REQUIRED\]/);
+  assert.equal(existsSync(join(emptyRoot, 'public', 'catalog.json')), false);
   const repoPublish = spawnSync(process.execPath, [cli, 'publish'], { cwd: MARKET_ROOT, env, encoding: 'utf8' });
   assert.notEqual(repoPublish.status, 0);
-  assert.match(repoPublish.stderr, /\[KEYRING_REQUIRED\]/);
+  assert.match(repoPublish.stderr, /\[PRIVATE_KEY_REQUIRED\]/);
   assert.equal(existsSync(join(MARKET_ROOT, 'public', 'catalog.json')), false);
   const tempPublish = spawnSync(process.execPath, [cli, 'publish', '--root', root], { cwd: MARKET_ROOT, env, encoding: 'utf8' });
   assert.notEqual(tempPublish.status, 0);

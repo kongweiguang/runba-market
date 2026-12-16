@@ -20,7 +20,6 @@ import {
   createWorkspace,
   makeSampleRunba,
   readContractManifest,
-  runbaEntriesForManifest,
   stageLocalAsset,
   writeRegistration,
 } from './helpers.mjs';
@@ -33,9 +32,10 @@ function expectCode(run, code) {
   });
 }
 
+/** 固定历史包版本，登记仍可单独改写以覆盖清单版本不符的负例。 */
 function setupJsonEditor(t, options = {}) {
   const root = createWorkspace(t);
-  const sample = makeSampleRunba('json-editor');
+  const sample = makeSampleRunba('json-editor', { manifest: { ...readContractManifest('json-editor'), version: '1.0.0' } });
   const assetPath = 'json-editor-1.0.0.runba';
   stageLocalAsset(root, assetPath, sample.bytes);
   writeRegistration(root, {
@@ -90,12 +90,13 @@ test('构建目录生成确定字节、清单派生字段与 README 收录表', 
   assertReadmeUpToDate(root, loadRegistry(root));
 });
 
+// 固定升级前后的两个版本，保证排序及下架断言与插件仓后续发版无关。
 test('多版本目录按语义版本降序并按 SDK 校验权限与平台', async (t) => {
   const root = createWorkspace(t);
-  const manifest100 = readContractManifest('json-editor');
-  const manifest110 = { ...structuredClone(manifest100), version: '1.1.0' };
-  const sample100 = makeSampleRunba('json-editor', { entries: runbaEntriesForManifest(manifest100) });
-  const sample110 = makeSampleRunba('json-editor', { entries: runbaEntriesForManifest(manifest110) });
+  const manifest100 = { ...readContractManifest('json-editor'), version: '1.0.0' };
+  const manifest110 = { ...manifest100, version: '1.1.0' };
+  const sample100 = makeSampleRunba('json-editor', { manifest: manifest100 });
+  const sample110 = makeSampleRunba('json-editor', { manifest: manifest110 });
   stageLocalAsset(root, 'v100.runba', sample100.bytes);
   stageLocalAsset(root, 'v110.runba', sample110.bytes);
   writeRegistration(root, {

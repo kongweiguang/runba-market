@@ -1,0 +1,19 @@
+# @author kongweiguang
+schemaVersion = 1
+id = "runba.clipboard"
+name = "剪贴板历史"
+summary = "通过宿主受控服务搜索、收藏和复用剪贴板历史，默认关闭并需单独授权。"
+localized = [{ locale = "en", name = "Clipboard History", summary = "Search, pin, and reuse clipboard history through the host controlled service. Disabled by default and requires separate permission." }, { locale = "zh-CN", name = "剪贴板历史", summary = "通过宿主受控服务搜索、收藏和复用剪贴板历史，默认关闭并需单独授权。" }]
+publisher = { id = "runba", name = "Runba" }
+categories = ["utilities"]
+repository = "https://github.com/kongweiguang/runba-plugins"
+docs = "https://github.com/kongweiguang/runba-plugins/tree/v0.1.0/plugins/clipboard"
+icon = "https://raw.githubusercontent.com/kongweiguang/runba-plugins/v0.1.0/plugins/clipboard/icon.png"
+
+[[versions]]
+version = "0.1.0"
+publishedAt = "2026-12-16T15:00:00Z"
+downloadUrl = "https://github.com/kongweiguang/runba-plugins/releases/download/v0.1.0/runba.clipboard-0.1.0.runba"
+assetUrl = "https://github.com/kongweiguang/runba-plugins/releases/download/v0.1.0/runba.clipboard-0.1.0.runba"
+size = 71426
+sha256 = "e0e8badb6562e8e3fa5fd626e848a46869a783541e8e397e8c42d4cc2e9e40c6"

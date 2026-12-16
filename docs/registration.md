@@ -2,11 +2,11 @@
 
 # 第三方登记说明
 
-本文说明如何以与官方插件相同的流程登记插件。市场只接受经审核的登记记录和可复核资产；**当前没有正式公钥、正式私钥或已核实插件资产，仓库不预置任何生产登记或生产快照**，不要把契约样本、占位清单或保留域 URL 当作已上架。
+第三方和[官方插件](https://github.com/kongweiguang/runba-plugins)使用相同的登记流程。提交前请先公开发布安装包，确保审核者能独立下载并核对摘要。
 
 ## 1. 登记前准备
 
-1. 按主仓 SDK v1 契约构建 `.runba` 插件包。根部必须是 `plugin.json`，其结构与语义直接由 [`sdk/src/index.ts`](../../runba/sdk/src/index.ts) 的 `validateManifest` 校验；包内可包含 `plugin.json`、`icon.png`/`icon.webp`、`README.md`、`dist/`、`assets/`、`locales/`。不得包含路径穿越、反斜杠、绝对路径、符号链接、加密、ZIP64、重复条目或未允许的根文件。
+1. 按 [Runba 主仓](https://github.com/kongweiguang/runba) 的 SDK v1 契约构建 `.runba` 插件包。根部必须是 `plugin.json`，其结构与语义直接由 `sdk/src/index.ts` 的 `validateManifest` 校验；包内可包含 `plugin.json`、`icon.png`/`icon.webp`、`README.md`、`dist/`、`assets/`、`locales/`。不得包含路径穿越、反斜杠、绝对路径、符号链接、加密、ZIP64、重复条目或未允许的根文件。
 2. 在发布资产的位置准备文件，并计算真实大小与 SHA-256（小写 64 位十六进制）。**没有真实资产和核验结果前不要写正式登记。**
 3. 确认插件 ID 是稳定反向域名（如 `runba.json-editor`），分类必须存在于 [`categories.toml`](../categories.toml)。新增分类需单独审核并保持按 ID 升序。
 
@@ -62,6 +62,7 @@ assetPath = "example.plugin-1.0.0.runba"
 
 ## 3. 资产来源校验
 
+- **GitHub Releases**　向本仓库提交登记时，使用 `assetUrl` 替代上例的 `assetPath`，与 `downloadUrl` 一起指向公开的版本化 `.runba` 地址。不要填写临时 CDN 地址或带令牌的链接。GitHub 跳转到 `objects.githubusercontent.com` 或 `release-assets.githubusercontent.com` 的 Release 对象时，临时路径可以没有 `.runba` 后缀，仍须通过 HTTPS 和主机清单检查。
 - **本地隔离站点**：把 `.runba` 放入 `_dl/`（或 `RUNBA_MARKET_ASSET_DIR` / `--asset-dir` 指定的隔离根目录），登记 `assetPath`。校验器要求相对路径、根目录内真实路径、普通文件非符号链接，先核对 `size` 再读取并核对 `sha256`。`_dl/` 已被 `.gitignore` 忽略，资产原件不入库。
 - **受限远程下载**：登记 `assetUrl`，生产模式只允许 SDK 认可的 HTTPS 公网 `.runba` 地址，并要求主机在显式允许清单 `RUNBA_MARKET_ASSET_HOSTS`（逗号分隔、精确主机名）内。下载逐跳检查重定向（最多 3 跳，每跳重新执行主机/协议策略），30 秒超时，按登记大小限制流式正文并核对 SHA-256；不接受凭据、显式端口、片段或降级到本地/明文。未配置允许清单时拒绝远程下载。
 - 测试专用 `loopback-test` 策略只允许 `127.0.0.1` 的 loopback HTTP 和显式临时主机清单，仅由测试代码显式传入；CLI 与生产配置固定使用 `production` 策略，不能用它当生产后门。
@@ -78,14 +79,14 @@ assetPath = "example.plugin-1.0.0.runba"
 - `publisher.id` 不可更换；名称/说明/分类/文档等展示信息可更新，但只体现在新快照，旧快照字节保持不变；
 - 新版本可继续添加，版本顺序、分类和本地化排序由生成器统一处理。
 
-`npm run check` 在存在 `public/` 站点时校验历史；`npm run build` / `npm run publish` 在完整核对清单后还会检查全部派生字段与旧目录一致。
+`npm run check` 只检查本地配置的站点。GitHub 发布工作流会下载并验证已发布目录，再核对历史登记与从包内清单派生的字段。
 
 ## 5. 构建、检查与审核
 
 ```powershell
-npm test
-npm run check
+$env:RUNBA_MARKET_ASSET_HOSTS = 'github.com,objects.githubusercontent.com,release-assets.githubusercontent.com'
 npm run build
+npm run verify
 ```
 
-`build` 会校验所有已登记资产，刷新 README 生成区，并把未签名预览写到忽略目录 `_site/catalog.json`；它不能写入 `public/`。`check` 不下载资产，但会验证 TOML/分类、SDK 静态规则、README 收录表和已有站点的签名/历史。第三方提交应包含登记文件、真实资产的可复核来源说明和本地验证结果；审核确认 ID/发布者归属、真实权限差异和来源后再由生产发布流程签名发布。
+`npm run check` 和 `npm test` 可离线执行，CI 也只运行这两项，不依赖资产地址已可访问。`build` 会读取并校验所有已登记资产，刷新 README 生成区，并把未签名预览写到忽略目录 `_site/catalog.json`；它不能写入 `public/`。`check` 不下载资产，但会验证 TOML/分类、SDK 静态规则、README 收录表和已有站点的签名/历史。运行 `build` 或 `verify` 前，请确认登记资产能从配置的来源读取。第三方提交应包含登记文件、真实资产的可复核来源说明和本地验证结果；审核确认 ID/发布者归属、真实权限差异和来源后再由生产发布流程签名发布。
