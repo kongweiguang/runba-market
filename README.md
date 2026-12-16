@@ -75,3 +75,7 @@ npm run verify   # 依次执行 check、test、build；需要全部登记资产�
 ```
 
 `npm run check` 和 `npm test` 可离线运行；CI 在 PR 和 push 时只运行这两项并核对 README，不下载安装包，也不要求配置资产主机。`build` 和 `verify` 会读取每个登记版本对应的安装包，其中远程包需要能在配置的主机清单内下载。`_site/` 中的预览没有签名，不会上传到 GitHub。
+
+## 许可证
+
+本项目采用 [MIT 许可证](LICENSE)。

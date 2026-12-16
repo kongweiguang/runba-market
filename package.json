@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "license": "MIT",
   "description": "Runba 静态签名插件市场：登记、资产校验、目录生成、签名快照与发布回读",
   "engines": {
     "node": ">=24"
